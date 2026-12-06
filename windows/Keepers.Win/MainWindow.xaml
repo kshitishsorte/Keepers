@@ -1,0 +1,119 @@
+<Window x:Class="Keepers.Win.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Keepers.Win"
+        Title="Keepers" Width="1280" Height="820" MinWidth="820" MinHeight="540"
+        Background="#141416" Foreground="#F2F2F7" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True">
+  <Grid Background="#141416">
+
+    <!-- Welcome: no folder chosen yet -->
+    <Grid x:Name="WelcomePanel" Visibility="Collapsed">
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="460">
+        <Image Source="pack://application:,,,/AppIcon.png" Width="112" Height="112"/>
+        <TextBlock Text="Keepers" FontSize="34" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,14,0,8"/>
+        <TextBlock TextAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource SubText}"
+                   Text="Sort photos into folders with one key press. Photos are moved, never copied, so nothing gets duplicated."/>
+        <Button Content="Choose Photo Folder…" Style="{StaticResource Primary}" Padding="18,9" Margin="0,22,0,0"
+                HorizontalAlignment="Center" Click="ChooseFolder_Click" IsDefault="True"/>
+        <TextBlock x:Name="WelcomeError" Foreground="#FF6B6B" TextWrapping="Wrap" TextAlignment="Center" Margin="0,12,0,0"/>
+      </StackPanel>
+    </Grid>
+
+    <!-- Setup: folder chosen but not set up yet -->
+    <ScrollViewer x:Name="SetupPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+      <StackPanel MaxWidth="600" Margin="36,32">
+        <TextBlock Text="Set up sorting" FontSize="26" FontWeight="SemiBold"/>
+        <DockPanel Margin="0,8,0,0">
+          <Button DockPanel.Dock="Right" Content="Change…" Padding="10,3" Click="ChooseFolder_Click"/>
+          <TextBlock x:Name="SetupPath" FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource SubText}"
+                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+        </DockPanel>
+
+        <StackPanel x:Name="MirrorBox" Margin="0,24,0,0">
+          <TextBlock x:Name="MirrorTitle" FontWeight="SemiBold" FontSize="14"/>
+          <TextBlock x:Name="MirrorList" Foreground="{StaticResource SubText}" Margin="0,2,0,8" TextWrapping="Wrap"/>
+          <RadioButton x:Name="MirrorYes" Content="Keep the same subfolders inside each sorting folder" IsChecked="True" Checked="Mirror_Changed"/>
+          <RadioButton x:Name="MirrorNo" Content="Put all sorted photos together in each sorting folder" Checked="Mirror_Changed"/>
+          <TextBlock x:Name="MirrorExample" Foreground="{StaticResource SubText}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
+          <TextBlock Text="This can’t be changed later." Foreground="{StaticResource SubText}" FontSize="12" Margin="0,2,0,0"/>
+        </StackPanel>
+
+        <local:FolderEditor x:Name="SetupEditor" Margin="0,24,0,0"/>
+        <TextBlock x:Name="SetupError" Foreground="#FF6B6B" TextWrapping="Wrap" Margin="0,12,0,0"/>
+
+        <DockPanel Margin="0,20,0,0">
+          <Button Content="Cancel" Click="CancelSetup_Click"/>
+          <Button DockPanel.Dock="Right" HorizontalAlignment="Right" Content="Start Sorting"
+                  Style="{StaticResource Primary}" Click="StartSorting_Click" IsDefault="True"/>
+        </DockPanel>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Main sorting view -->
+    <Grid x:Name="MainPanel" Visibility="Collapsed">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="210"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+
+      <Border Grid.RowSpan="2" Background="#1C1C1E" BorderBrush="#2C2C2E" BorderThickness="0,0,1,0">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Top" Text="FOLDERS" FontSize="11" FontWeight="SemiBold"
+                     Foreground="{StaticResource SubText}" Margin="16,16,0,6"/>
+          <ListBox x:Name="SubList" Background="Transparent" BorderThickness="0" Focusable="False"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="SubList_SelectionChanged"/>
+        </DockPanel>
+      </Border>
+
+      <!-- top bar -->
+      <Border Grid.Column="1" Background="#1C1C1E" BorderBrush="#2C2C2E" BorderThickness="0,0,0,1" Padding="16,8">
+        <DockPanel LastChildFill="False">
+          <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center" MinWidth="120">
+            <TextBlock x:Name="TitleText" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="SubtitleText" Foreground="{StaticResource SubText}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <Border Background="#141416" CornerRadius="8" Padding="2" Margin="0,0,12,0">
+              <Grid>
+                <StackPanel x:Name="BucketBar" Orientation="Horizontal"/>
+                <ComboBox x:Name="BucketCombo" Visibility="Collapsed" SelectionChanged="BucketCombo_SelectionChanged"/>
+              </Grid>
+            </Border>
+            <StackPanel x:Name="MarkBar" Orientation="Horizontal"/>
+            <Button Style="{StaticResource Plain}" ToolTip="Undo last move (Z)" Click="Undo_Click" Margin="6,0,0,0">
+              <TextBlock Text="&#xE7A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"/>
+            </Button>
+            <Button Style="{StaticResource Plain}" ToolTip="Sorting folders (Ctrl+,)" Click="Settings_Click">
+              <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"/>
+            </Button>
+            <Button Style="{StaticResource Plain}" ToolTip="Open another photo folder (Ctrl+O)" Click="ChooseFolder_Click">
+              <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"/>
+            </Button>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <!-- viewer -->
+      <Grid Grid.Column="1" Grid.Row="1" Background="Black" ClipToBounds="True">
+        <local:PhotoView x:Name="Photo"/>
+        <TextBlock x:Name="EmptyText" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                   Foreground="{StaticResource SubText}" FontSize="14" TextWrapping="Wrap" MaxWidth="500"/>
+        <StackPanel x:Name="TagsPanel" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="14" IsHitTestVisible="False"/>
+        <Border x:Name="StripBorder" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,16"
+                Background="#8C000000" CornerRadius="12" Padding="8" Opacity="0" IsHitTestVisible="False">
+          <StackPanel x:Name="StripPanel" Orientation="Horizontal"/>
+        </Border>
+        <Border x:Name="Toast" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,14,0,0"
+                Background="#E62C2C2E" CornerRadius="16" Padding="14,7" Visibility="Collapsed" IsHitTestVisible="False">
+          <TextBlock x:Name="ToastText" TextWrapping="Wrap" MaxWidth="600"/>
+        </Border>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>

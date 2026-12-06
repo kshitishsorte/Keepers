@@ -2,7 +2,7 @@
 
 <h1 align="center">Keepers</h1>
 
-<p align="center">A fast, keyboard-driven photo sorting tool for macOS.<br>
+<p align="center">A fast, keyboard-driven photo sorting tool for <b>macOS and Windows</b>.<br>
 Go through a folder of photos and send each one to the folders you choose (Album, Frame, Share, anything) with one key press.<br>
 Photos are <b>moved, not copied</b>, so thousands of photos never get duplicated.</p>
 
@@ -10,7 +10,7 @@ Photos are <b>moved, not copied</b>, so thousands of photos never get duplicated
 
 ## Why
 
-Sorting a big shoot (a wedding, a trip, an event) usually means dragging files around in Finder or copying them into new folders and doubling the disk space. Keepers shows one photo at a time, full window. You press a key and the file moves into the right folder.
+Sorting a big shoot (a wedding, a trip, an event) usually means dragging files around in Finder or Explorer, or copying them into new folders and doubling the disk space. Keepers shows one photo at a time, full window. You press a key and the file moves into the right folder.
 
 ## Features
 
@@ -23,11 +23,13 @@ Sorting a big shoot (a wedding, a trip, an event) usually means dragging files a
   | `←` `→` | Previous / next photo |
   | `1`–`9` | Move the photo into sorting folder 1–9 (press again to move it back) |
   | Your letters | Optional letter per folder, e.g. `A` for Album |
-  | `Z` or `⌘Z` | Undo the last move |
-  | `⌘O` | Open another photo folder |
-  | `⌘,` | Add or rename sorting folders |
-  | `⌘R` | Refresh from disk |
-- **Pinch to zoom** and two-finger pan, like any Mac app. Zooming loads the full-resolution image.
+  | `Z` (or `⌘Z` / `Ctrl+Z`) | Undo the last move |
+  | `⌘O` / `Ctrl+O` | Open another photo folder |
+  | `⌘,` / `Ctrl+,` | Add or rename sorting folders |
+  | `⌘R` / `Ctrl+R` | Refresh from disk |
+- **Pinch to zoom** and two-finger pan on a trackpad or touchpad (on Windows, `Ctrl` + mouse wheel and dragging work too). Zooming loads the photo at its original resolution.
+- **Original quality.** Files are moved byte for byte, never re-encoded or resized.
+- **Mac and Windows share the same settings file**, so you can start sorting a folder on one and carry on with the other (e.g. on an external drive).
 - **Sorted by time taken** (EXIF), so photos from different cameras appear in order.
 - **Thumbnail strip** appears while you move between photos and fades away after 2 seconds.
 - **Views** for *Main* (everything, with tags showing where each photo went) and for each sorting folder.
@@ -35,6 +37,20 @@ Sorting a big shoot (a wedding, a trip, an event) usually means dragging files a
 - Supports JPEG, HEIC, PNG and TIFF.
 
 ## Install
+
+### Windows
+
+Download `Keepers-windows-x64.zip` (or `-arm64` for ARM PCs) from the [Releases](https://github.com/kshitishsorte/Keepers/releases) page, unzip it and run `Keepers.exe`. Nothing else needs to be installed. Windows 10 or 11.
+
+The app isn't code-signed, so the first time Windows SmartScreen may say *“Windows protected your PC”*: click **More info → Run anyway**.
+
+To build it yourself, install the [.NET 10 SDK](https://dotnet.microsoft.com/download) and run:
+
+```powershell
+dotnet publish windows/Keepers.Win -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out
+```
+
+### macOS
 
 Requires macOS 14 or later and Apple's Swift toolchain (Xcode or the Command Line Tools).
 
@@ -70,20 +86,33 @@ Settings are stored in a hidden `.keepers.json` file inside the main folder, so 
 ### Safety
 
 - Keepers never overwrites a file. If the destination already exists, it stops and tells you.
-- Removing a duplicate copy sends it to the **Trash**, not straight to permanent deletion.
+- Removing a duplicate copy sends it to the **Trash** (Mac) or **Recycle Bin** (Windows), not straight to permanent deletion.
 - A sorting folder can only be removed in settings once it's empty.
 
 ## Development
 
+The Mac app is Swift/SwiftUI; the Windows app is C#/WPF. Both follow the same rules and are checked by the same list of tests.
+
 ```
-Sources/
-├── KeepersCore/   file-moving rules, scanning, settings (no UI)
-├── Keepers/       SwiftUI app
-└── CoreCheck/     self-test for the file rules
-Tools/make-icon.swift   draws the app icon
+Sources/                      macOS
+├── KeepersCore/              file-moving rules, scanning, settings (no UI)
+├── Keepers/                  SwiftUI app
+└── CoreCheck/                self-test for the file rules
+windows/                      Windows
+├── Keepers.Core/             the same rules in C#
+├── Keepers.Win/              WPF app
+└── Keepers.CoreCheck/        the same self-test, plus Mac-file compatibility checks
+Tools/make-icon.swift         draws the app icon (.icns, .png, .ico)
+.github/workflows/windows.yml builds Keepers.exe on every push; tags (v*) publish a release
 ```
 
-Run the file-rule checks (on throwaway sample photos):
+Windows file-rule checks:
+
+```powershell
+dotnet run -c Release --project windows/Keepers.CoreCheck -- "$env:TEMP\keepers-check"
+```
+
+Mac file-rule checks (on throwaway sample photos):
 
 ```bash
 swift build -c release --product CoreCheck

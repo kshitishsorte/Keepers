@@ -1,7 +1,9 @@
-// Draws the app icon (two interlocking gold rings over a photo) and writes Resources/AppIcon.icns.
+// Draws the app icon (two interlocking gold rings over a photo) and writes Resources/AppIcon.icns,
+// Resources/AppIcon.png and Resources/AppIcon.ico (Windows).
 // Run: swift Tools/make-icon.swift   (from the project folder)
 import AppKit
 import CoreGraphics
+import ImageIO
 
 let S: CGFloat = 1024
 let cs = CGColorSpaceCreateDeviceRGB()
@@ -121,4 +123,20 @@ p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
 p.arguments = ["-c", "icns", tmp.path, "-o", res.appendingPathComponent("AppIcon.icns").path]
 try p.run(); p.waitUntilExit()
 try? fm.removeItem(at: tmp)
+
+// Windows icon: several sizes in one .ico.
+let ico = CGImageDestinationCreateWithURL(res.appendingPathComponent("AppIcon.ico") as CFURL,
+                                          "com.microsoft.ico" as CFString, 6, nil)!
+for s in [16, 24, 32, 48, 64, 256] {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: s, pixelsHigh: s, bitsPerSample: 8,
+                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                               bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSGraphicsContext.current!.imageInterpolation = .high
+    master.draw(in: NSRect(x: 0, y: 0, width: s, height: s))
+    NSGraphicsContext.restoreGraphicsState()
+    CGImageDestinationAddImage(ico, rep.cgImage!, nil)
+}
+CGImageDestinationFinalize(ico)
 print(p.terminationStatus == 0 ? "Wrote Resources/AppIcon.icns" : "iconutil failed")

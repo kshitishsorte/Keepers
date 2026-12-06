@@ -1,6 +1,7 @@
 // Checks Keepers' file-moving rules on throwaway sample photos.
 // Usage: CoreCheck <empty-dir>                      run all checks
 //        CoreCheck <dir> --make-samples N           create N sample photos in each of 3 subfolders of <dir>/Photos
+//        CoreCheck <main-folder> --load             print a folder's Keepers settings
 import AppKit
 import Foundation
 import ImageIO
@@ -40,6 +41,14 @@ if args.count > 3, args[2] == "--make-samples" {
         }
     }
     print("made samples in", base.path)
+    exit(0)
+}
+
+if args.count > 2, args[2] == "--load" {
+    // Prints what a settings file says (used to check files written by the Windows app).
+    let p = try Project.load(main: base)!
+    print("mirror:", p.config.mirror.map(String.init) ?? "nil", "folders:", p.folders.map { "\($0.name)/\($0.key ?? "-")" },
+          "origins:", p.config.origins.values.flatMap { $0.map { "\($0.key) <- \($0.value.sub)/\($0.value.name)" } })
     exit(0)
 }
 

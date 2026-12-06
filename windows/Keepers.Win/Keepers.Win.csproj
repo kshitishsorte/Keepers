@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Keepers</AssemblyName>
+    <RootNamespace>Keepers.Win</RootNamespace>
+    <ApplicationIcon>..\..\Resources\AppIcon.ico</ApplicationIcon>
+    <Product>Keepers</Product>
+    <Version>1.0.0</Version>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Keepers.Core\Keepers.Core.csproj" />
+    <Resource Include="..\..\Resources\AppIcon.png" Link="AppIcon.png" />
+  </ItemGroup>
+
+</Project>
