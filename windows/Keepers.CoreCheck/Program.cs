@@ -1,6 +1,6 @@
 // Checks Keepers' file-moving rules on throwaway sample photos (same checks as the Mac CoreCheck).
 // Usage: Keepers.CoreCheck <empty-dir>                    run all checks
-//        Keepers.CoreCheck <dir> --make-samples N         create N tiny sample photos in <dir>\Photos\{Haldi,Wedding,Reception}
+//        Keepers.CoreCheck <dir> --make-samples N         create N tiny sample photos in 5 (nested) subfolders of <dir>\Photos
 //        Keepers.CoreCheck <dir> --leave-flat             leave a sorted flat project behind (Mac compatibility check)
 using System.Text;
 using Keepers.Core;
@@ -12,7 +12,7 @@ Directory.CreateDirectory(root);
 if (args.Length > 2 && args[1] == "--make-samples")
 {
     var n = int.Parse(args[2]);
-    var subs = new[] { "Haldi", "Wedding", "Reception" };
+    var subs = new[] { "Haldi", "Wedding", "Wedding/Ceremony", "Wedding/Ceremony/Rings", "Reception" };
     for (var si = 0; si < subs.Length; si++)
     {
         var d = Path.Combine(root, "Photos", subs[si]);
@@ -122,6 +122,109 @@ p2.Toggle(keep.Id, I2("B", "x.jpg"), "B");
 Check(Exists(m2, "B/x.jpg") && !Exists(r2, "Keep/B - x.jpg"), "unmark → back to B with ORIGINAL name");
 p2.Toggle(keep.Id, I2("A", "x.jpg"), "A");
 Check(Exists(m2, "A/x.jpg") && !Exists(r2, "Keep/x.jpg"), "A/x.jpg back too");
+
+// ───────────── nested subfolders
+// <root>/Photos with W/{x,y}.jpg, W/C/x.jpg, W/C/D/x.jpg, an empty Empty/Deeper and "W 2"/z.jpg.
+string MakeNested(string r)
+{
+    var main = Path.Combine(r, "Photos");
+    foreach (var d in new[] { "W/C/D", "Empty/Deeper", "W 2" }) Directory.CreateDirectory(Path.Combine(main, d));
+    Jpeg.Write(Path.Combine(main, "W", "x.jpg"), "2026:11:20 10:00:00");
+    Jpeg.Write(Path.Combine(main, "W", "y.jpg"), "2026:11:20 11:00:00");
+    Jpeg.Write(Path.Combine(main, "W", "C", "x.jpg"), "2026:11:20 12:00:00");
+    Jpeg.Write(Path.Combine(main, "W", "C", "D", "x.jpg"), "2026:11:20 13:00:00");
+    Jpeg.Write(Path.Combine(main, "W 2", "z.jpg"), "2026:11:20 14:00:00");
+    return main;
+}
+const string NestedGroups = "Empty|Empty/Deeper|W|W/C|W/C/D|W 2";
+
+Console.WriteLine("Nested subfolders, mirror mode");
+var r5 = Path.Combine(root, "nested-mirror");
+var m5 = MakeNested(r5);
+var p5 = Project.Create(m5, true, [album, frame]);
+PhotoItem I5(string s, string n) => p5.Scan(s).First(p => p.Name == n);
+Check(string.Join("|", p5.Subfolders()) == NestedGroups, "tree in order, parents first: " + string.Join("|", p5.Subfolders()));
+Check(string.Join(",", p5.Scan("W").Select(p => p.Name)) == "x.jpg,y.jpg", "a folder shows only its own photos");
+Check(string.Join(",", p5.Scan("W/C").Select(p => p.Name)) == "x.jpg" && p5.Scan("Empty").Count == 0, "child folder shows only its own");
+p5.Toggle(album.Id, I5("W/C/D", "x.jpg"), "W/C/D");
+Check(Exists(r5, "Album/W/C/D/x.jpg") && !Exists(m5, "W/C/D/x.jpg"), "moved into Album/W/C/D (full path mirrored)");
+Check(I5("W/C/D", "x.jpg").IsIn(album.Id) && string.Join("|", p5.Subfolders()) == NestedGroups, "still listed after moving its only photo");
+p5.Toggle(frame.Id, I5("W/C/D", "x.jpg"), "W/C/D");
+Check(Exists(r5, "Frame/W/C/D/x.jpg") && Exists(r5, "Album/W/C/D/x.jpg"), "copy into Frame/W/C/D");
+p5.Toggle(album.Id, I5("W/C/D", "x.jpg"), "W/C/D");
+p5.Toggle(frame.Id, I5("W/C/D", "x.jpg"), "W/C/D");
+Check(Exists(m5, "W/C/D/x.jpg") && !Exists(r5, "Frame/W/C/D/x.jpg") && !Exists(r5, "Album/W/C/D/x.jpg"), "back to W/C/D in main");
+p5.Toggle(album.Id, I5("W/C", "x.jpg"), "W/C");
+Check(Exists(r5, "Album/W/C/x.jpg") && Exists(m5, "W/x.jpg") && Exists(m5, "W/C/D/x.jpg"), "same name in parent/child untouched");
+
+Console.WriteLine("Nested subfolders, flat mode");
+var r6 = Path.Combine(root, "nested-flat");
+var m6 = MakeNested(r6);
+var p6 = Project.Create(m6, false, [keep, share]);
+PhotoItem I6(string s, string n) => p6.Scan(s).First(p => p.Name == n);
+p6.Toggle(keep.Id, I6("W", "x.jpg"), "W");
+p6.Toggle(keep.Id, I6("W/C", "x.jpg"), "W/C");
+p6.Toggle(keep.Id, I6("W/C/D", "x.jpg"), "W/C/D");
+Check(Exists(r6, "Keep/x.jpg") && Exists(r6, "Keep/W - C - x.jpg") && Exists(r6, "Keep/W - C - D - x.jpg"), "clash prefix uses the full path");
+var nestedJson = File.ReadAllText(Path.Combine(m6, ".keepers.json"));
+Check(nestedJson.Contains("\"W/C/D\"") && !nestedJson.Contains("\\\\"), "origin saved as W/C/D (same as the Mac)");
+Directory.Delete(Path.Combine(m6, "W", "C", "D"));
+Check(string.Join("|", p6.Subfolders()) == NestedGroups, "folder gone from main still listed (from origins): " + string.Join("|", p6.Subfolders()));
+Check(p6.Scan("W/C/D").First().IsIn(keep.Id) && p6.Scan("W/C").Count == 1, "each photo under its own folder");
+p6.Toggle(keep.Id, I6("W/C/D", "x.jpg"), "W/C/D");
+Check(Exists(m6, "W/C/D/x.jpg") && !Exists(r6, "Keep/W - C - D - x.jpg"), "unmark → back to W/C/D (folder recreated)");
+
+// ───────────── destination
+Console.WriteLine("Chosen destination for sorting folders");
+var r7 = Path.Combine(root, "dest");
+var m7 = MakeTree(r7);
+var sorted7 = Path.Combine(r7, "Elsewhere", "Sorted");
+var other7 = Path.Combine(r7, "Other");
+Directory.CreateDirectory(sorted7); Directory.CreateDirectory(other7);
+Check(Project.ValidateDestination(m7, m7) is not null, "main folder itself refused");
+Check(Project.ValidateDestination(Path.Combine(m7, "A"), m7) is not null, "inside main refused");
+Check(Project.ValidateDestination(Path.Combine(r7, "nope"), m7) is not null, "missing folder refused");
+var a7 = F("Album", "a");
+var p7 = Project.Create(m7, true, [a7], sorted7);
+Check(p7.Config.Destination == "../Elsewhere/Sorted", "saved relative to main: " + p7.Config.Destination);
+Check(Exists(sorted7, "Album") && !Exists(r7, "Album"), "sorting folder created in the chosen place");
+p7.Toggle(a7.Id, p7.Scan("A").First(p => p.Name == "x.jpg"), "A");
+Check(Exists(sorted7, "Album/A/x.jpg") && !Exists(m7, "A/x.jpg"), "photo moved into the chosen place");
+Check(Project.Load(m7)!.Scan("A").First(p => p.Name == "x.jpg").IsIn(a7.Id), "found again after reopening");
+Directory.CreateDirectory(Path.Combine(other7, "Album"));
+Check(Throws(() => p7.MoveDestination(other7)) && Exists(sorted7, "Album/A/x.jpg"), "won't move onto an existing folder");
+Directory.Delete(Path.Combine(other7, "Album"));
+p7.MoveDestination(other7);
+Check(Exists(other7, "Album/A/x.jpg") && !Exists(sorted7, "Album") && p7.Config.Destination == "../Other", "moved to a new place");
+Check(p7.Scan("A").First(p => p.Name == "x.jpg").IsIn(a7.Id), "still found after moving");
+p7.MoveDestination(r7);
+Check(Exists(r7, "Album/A/x.jpg") && p7.Config.Destination is null, "moving next to main again clears the setting");
+if (Environment.GetEnvironmentVariable("KEEPERS_OTHER_DRIVE") is { Length: > 0 } od)
+{
+    // Optional: a folder on another drive letter (e.g. made with subst) to check copy-then-remove moves.
+    var x = Path.Combine(od, "keepers-xdrive-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(x);
+    p7.MoveDestination(x);
+    Check(Exists(x, "Album/A/x.jpg") && !Exists(r7, "Album") && Path.IsPathFullyQualified(p7.Config.Destination!),
+          "moved to another drive (saved as a full path: " + p7.Config.Destination + ")");
+    p7.MoveDestination(r7);
+    Check(Exists(r7, "Album/A/x.jpg") && !Exists(x, "Album") && p7.Config.Destination is null, "and back again");
+    Directory.Delete(x);
+}
+var r8 = Path.Combine(root, "dest2", "Album");
+var m8 = MakeTree(r8);
+Check(Throws(() => Project.Create(m8, true, [a7], Path.GetDirectoryName(r8))), "refused when a sorting folder would contain the main folder");
+// A Mac path in the settings file can't be used here.
+var raw7 = File.ReadAllText(Path.Combine(m7, ".keepers.json")).Replace("\"folders\"", "\"destination\": \"/Volumes/Photos/Sorted\", \"folders\"");
+File.SetAttributes(Path.Combine(m7, ".keepers.json"), FileAttributes.Normal);   // the app keeps it hidden
+File.WriteAllText(Path.Combine(m7, ".keepers.json"), raw7);
+var p7b = Project.Load(m7)!;
+Check(p7b.DestinationMissing && p7b.DestinationText == "/Volumes/Photos/Sorted", "Mac path → missing: " + p7b.DestinationText);
+Check(Throws(() => p7b.Toggle(a7.Id, p7b.Scan("A").First(p => p.Name == "y.jpg"), "A")) && Exists(m7, "A/y.jpg"), "nothing moves while it's missing");
+Check(p7b.FoldersFoundIn(r7) == 1, "locate: sorting folders found in the picked place");
+p7b.RelocateDestination(r7);
+Check(!p7b.DestinationMissing && p7b.Config.Destination is null && p7b.Scan("A").First(p => p.Name == "x.jpg").IsIn(a7.Id),
+      "after locating, sorted photos are found again");
 
 // ───────────── Mac compatibility
 Console.WriteLine("Mac compatibility");

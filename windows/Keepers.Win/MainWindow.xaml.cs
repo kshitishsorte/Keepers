@@ -22,11 +22,17 @@ public partial class MainWindow : Window
     string? _setupTarget;
     List<string> _subs = new();
     string? _sub;
+    /// <summary>Folders the user folded in the sidebar. Everything starts unfolded.</summary>
+    readonly HashSet<string> _collapsed = new(StringComparer.OrdinalIgnoreCase);
     string _bucket = MainBucket;
     List<PhotoItem> _all = new();
     string? _currentId;
     int _scanToken;
     bool _loading, _updatingUi, _dialogOpen;
+    /// <summary>The folder holding the sorting folders can't be found; nothing is shown or moved until it's located.</summary>
+    bool _missing;
+    /// <summary>Setup only: where the sorting folders go. null = next to the main folder.</summary>
+    string? _setupDest;
     readonly Dictionary<string, Stack<(string id, string folder)>> _undo = new();
     readonly Dictionary<string, string> _lastPosition = new();
     readonly DispatcherTimer _stripTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -102,9 +108,39 @@ public partial class MainWindow : Window
         MirrorList.Text = string.Join(", ", subs.Take(6)) + (subs.Count > 6 ? ", …" : "");
         MirrorYes.IsChecked = true;
         UpdateMirrorExample();
+        _setupDest = null;
         SetupEditor.Bind([], Path.GetDirectoryName(_setupTarget) ?? _setupTarget, null);
+        UpdateSetupDest();
         ShowPanel();
     }
+
+    void UpdateSetupDest()
+    {
+        if (_setupTarget is null) return;
+        var shown = _setupDest ?? Path.GetDirectoryName(_setupTarget) ?? _setupTarget;
+        DestPath.Text = shown;
+        DestDefault.Visibility = _setupDest is null ? Visibility.Collapsed : Visibility.Visible;
+        DestNote.Visibility = _setupDest is null ? Visibility.Visible : Visibility.Collapsed;
+        SetupEditor.SetParent(shown);
+    }
+
+    void DestChange_Click(object sender, RoutedEventArgs e)
+    {
+        if (_setupTarget is null) return;
+        var parent = Path.GetDirectoryName(_setupTarget) ?? _setupTarget;
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = "Choose where the sorting folders should be made", InitialDirectory = _setupDest ?? parent };
+        _dialogOpen = true;
+        var ok = dlg.ShowDialog(this) == true;
+        _dialogOpen = false;
+        if (!ok) return;
+        if (Project.ValidateDestination(dlg.FolderName, _setupTarget, SetupEditor.Folders) is { } err) { SetupError.Text = err; return; }
+        SetupError.Text = "";
+        var chosen = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dlg.FolderName));
+        _setupDest = string.Equals(chosen, parent, StringComparison.OrdinalIgnoreCase) ? null : chosen;
+        UpdateSetupDest();
+    }
+
+    void DestDefault_Click(object sender, RoutedEventArgs e) { _setupDest = null; UpdateSetupDest(); }
 
     void Mirror_Changed(object sender, RoutedEventArgs e) => UpdateMirrorExample();
 
@@ -126,7 +162,7 @@ public partial class MainWindow : Window
         try
         {
             bool? mirror = MirrorBox.Visibility == Visibility.Visible ? MirrorYes.IsChecked == true : null;
-            var p = Project.Create(_setupTarget, mirror, SetupEditor.Folders);
+            var p = Project.Create(_setupTarget, mirror, SetupEditor.Folders, _setupDest);
             _setupTarget = null;
             Activate(p, remember: true);
         }
@@ -146,9 +182,70 @@ public partial class MainWindow : Window
         _all = new();
         _currentId = null;
         _sub = null;
+        _collapsed.Clear();
         _bucket = MainBucket;
         ShowPanel();
         BuildBucketBar();
+        _missing = p.DestinationMissing;
+        if (_missing)
+        {
+            _subs = new();
+            FillSubList();
+            Photo.Show(null, null);
+            UpdateUi();
+            WhenShown(HandleMissing);
+            return;
+        }
+        RefreshSubfolders();
+        OpenSubfolder();
+    }
+
+    /// <summary>Runs once the window is on screen (dialogs need a visible owner).</summary>
+    void WhenShown(Action a)
+    {
+        if (IsLoaded && IsVisible) { Dispatcher.BeginInvoke(a, DispatcherPriority.Background); return; }
+        void Once(object? s, EventArgs e) { ContentRendered -= Once; Dispatcher.BeginInvoke(a, DispatcherPriority.Background); }
+        ContentRendered += Once;
+    }
+
+    /// <summary>The destination can't be found: ask the user to locate it, try again, or open another folder.</summary>
+    void HandleMissing()
+    {
+        if (_project is not { } p || _dialogOpen) return;
+        if (!p.DestinationMissing) { Recovered(); return; }
+        _missing = true;
+        _dialogOpen = true;
+        var choice = MissingDestinationDialog.Ask(this, p);
+        _dialogOpen = false;
+        switch (choice)
+        {
+            case MissingChoice.Locate:
+                var names = string.Join(", ", p.Folders.Select(f => f.Name));
+                var dlg = new Microsoft.Win32.OpenFolderDialog { Title = $"Find the folder that holds {names}" };
+                _dialogOpen = true;
+                var ok = dlg.ShowDialog(this) == true;
+                if (ok && p.FoldersFoundIn(dlg.FolderName) == 0)
+                    ok = ConfirmDialog.Ask(this, $"None of your sorting folders are in “{Path.GetFileName(Path.TrimEndingDirectorySeparator(dlg.FolderName))}”.",
+                        $"Looking for: {names}. Use this folder anyway? New, empty sorting folders will be made there when you sort.", "Use Anyway");
+                _dialogOpen = false;
+                if (ok)
+                {
+                    try { p.RelocateDestination(dlg.FolderName); } catch (Exception ex) { Flash(ex.Message); }
+                }
+                break;
+            case MissingChoice.OpenOther:
+                ChooseFolder();
+                if (_project != p || _setupTarget is not null) return;   // something else is open now
+                break;
+        }
+        if (p.DestinationMissing) WhenShown(HandleMissing);
+        else Recovered();
+    }
+
+    void Recovered()
+    {
+        if (!_missing) return;
+        _missing = false;
         RefreshSubfolders();
         OpenSubfolder();
     }
@@ -162,7 +259,8 @@ public partial class MainWindow : Window
     string Sub => _sub ?? "";
     string KeyOf(PhotoItem p) => (_project?.Main ?? "") + "|" + Sub + "/" + p.Name;
     string? PathOf(PhotoItem p) => _project?.ReadPath(p, Sub);
-    string LabelFor(string s) => s.Length == 0 ? _project?.Name ?? "Photos" : s;
+    /// <summary>Full name for titles: "Wedding / Ceremony".</summary>
+    string LabelFor(string s) => s.Length == 0 ? _project?.Name ?? "Photos" : s.Replace("/", " / ");
     int Count(string bucket) => bucket == MainBucket ? _all.Count : _all.Count(p => p.IsIn(bucket));
 
     // ───────────── loading
@@ -172,11 +270,7 @@ public partial class MainWindow : Window
         if (_project is null) return;
         _subs = _project.Subfolders();
         if (_sub is null || !_subs.Contains(_sub)) _sub = _subs.FirstOrDefault();
-        _updatingUi = true;
-        SubList.Items.Clear();
-        foreach (var s in _subs) SubList.Items.Add(new ListBoxItem { Content = LabelFor(s), Tag = s });
-        SubList.SelectedIndex = _sub is null ? -1 : _subs.IndexOf(_sub);
-        _updatingUi = false;
+        FillSubList();
 
         if (_project.Config.Mirror is null && _subs.Any(s => s.Length > 0) && !_dialogOpen)
         {
@@ -187,9 +281,52 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Sidebar rows: indented by depth; folders with subfolders get an arrow that folds them.
+    /// Clicking the name opens the folder, clicking the arrow only folds or unfolds it.</summary>
+    void FillSubList()
+    {
+        _updatingUi = true;
+        SubList.Items.Clear();
+        foreach (var s in _subs)
+        {
+            var parts = s.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var hidden = false;
+            for (var n = 1; n < parts.Length && !hidden; n++) hidden = _collapsed.Contains(string.Join('/', parts[..n]));
+            if (hidden) continue;
+            var kids = s.Length > 0 && _subs.Any(x => x.StartsWith(s + "/", StringComparison.OrdinalIgnoreCase));
+            var folded = _collapsed.Contains(s);
+            var arrow = new TextBlock
+            {
+                Width = 14, FontSize = 9, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center,
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                Background = Brushes.Transparent,
+                Text = kids ? (folded ? "\uE76C" : "\uE70D") : "",
+            };
+            if (kids)
+            {
+                arrow.ToolTip = folded ? "Show subfolders" : "Hide subfolders";
+                arrow.MouseLeftButtonDown += (_, e) =>
+                {
+                    e.Handled = true;   // fold only, don't open the folder
+                    if (!_collapsed.Remove(s)) _collapsed.Add(s);
+                    FillSubList();
+                };
+            }
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Math.Max(parts.Length - 1, 0) * 14, 0, 0, 0) };
+            row.Children.Add(arrow);
+            row.Children.Add(new TextBlock { Text = s.Length == 0 ? LabelFor("") : parts[^1], TextTrimming = TextTrimming.CharacterEllipsis });
+            var item = new ListBoxItem { Content = row, Tag = s, ToolTip = LabelFor(s) };
+            SubList.Items.Add(item);
+            if (s == _sub) SubList.SelectedItem = item;
+        }
+        _updatingUi = false;
+    }
+
     void Refresh()
     {
         if (_project is null || _setupTarget is not null) return;
+        if (_project.DestinationMissing) { _missing = true; HandleMissing(); return; }
+        if (_missing) { Recovered(); return; }
         RefreshSubfolders();
         Rescan(_currentId);
     }
@@ -548,7 +685,7 @@ public partial class MainWindow : Window
     {
         var ctrl = mods == ModifierKeys.Control;
         if (ctrl && key == Key.O) { ChooseFolder(); return true; }
-        if (MainPanel.Visibility != Visibility.Visible) return false;
+        if (MainPanel.Visibility != Visibility.Visible || _missing) return false;
         if (ctrl)
         {
             switch (key)
@@ -580,7 +717,7 @@ public partial class MainWindow : Window
     }
 
     // ───────────── self-test snapshot (development only)
-    // KEEPERS_SNAPSHOT=out.png KEEPERS_SNAPSHOT_KEYS="Right,Right,D1,F" renders the window to a PNG after pressing
+    // KEEPERS_SNAPSHOT=out.png KEEPERS_SNAPSHOT_KEYS="open:Wedding,Right,D1,F" renders the window to a PNG after pressing
     // the keys, then exits. Lets the UI be checked on a machine without a visible desktop.
 
     async void RunSnapshot(string png)
@@ -589,18 +726,36 @@ public partial class MainWindow : Window
         foreach (var k in (Environment.GetEnvironmentVariable("KEEPERS_SNAPSHOT_KEYS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
         {
             if (k == "wait") { await Task.Delay(3500); continue; }
+            // "open:Wedding/Ceremony" opens a sidebar folder, "fold:Wedding" folds or unfolds one.
+            if (k.StartsWith("open:")) { _sub = k[5..]; FillSubList(); OpenSubfolder(); await Task.Delay(1500); continue; }
+            if (k == "settings") { _ = Dispatcher.BeginInvoke(OpenSettings); await Task.Delay(1500); continue; }
+            if (k.StartsWith("fold:")) { var f = k[5..]; if (!_collapsed.Remove(f)) _collapsed.Add(f); FillSubList(); await Task.Delay(300); continue; }
             if (Enum.TryParse<Key>(k.Trim(), out var key)) HandleKey(key, ModifierKeys.None, false);
             await Task.Delay(700);
         }
         await Task.Delay(1500);
-        var root = (FrameworkElement)Content;
-        var dpi = VisualTreeHelper.GetDpi(root);
-        var rtb = new RenderTargetBitmap((int)(root.ActualWidth * dpi.DpiScaleX), (int)(root.ActualHeight * dpi.DpiScaleY),
-                                         dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
-        rtb.Render(root);
-        var enc = new PngBitmapEncoder();
-        enc.Frames.Add(BitmapFrame.Create(rtb));
-        using (var f = File.Create(png)) enc.Save(f);
+        // The main window goes to <png>; any open dialog to <png>-1.png, -2.png, …
+        var n = 0;
+        foreach (Window win in Application.Current.Windows)
+        {
+            if (win.Content is not FrameworkElement root || !win.IsVisible) continue;
+            var dpi = VisualTreeHelper.GetDpi(root);
+            var rtb = new RenderTargetBitmap((int)(root.ActualWidth * dpi.DpiScaleX), (int)(root.ActualHeight * dpi.DpiScaleY),
+                                             dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+            // Drawn through a brush so the element's margin doesn't shift it, on the window's own background.
+            var area = new Rect(0, 0, root.ActualWidth, root.ActualHeight);
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(win.Background, null, area);
+                dc.DrawRectangle(new VisualBrush(root), null, area);
+            }
+            rtb.Render(dv);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            var path = win == this ? png : Path.ChangeExtension(png, null) + "-" + ++n + ".png";
+            using (var f = File.Create(path)) enc.Save(f);
+        }
         Application.Current.Shutdown();
     }
 

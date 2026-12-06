@@ -14,9 +14,9 @@ Sorting a big shoot (a wedding, a trip, an event) usually means dragging files a
 
 ## Features
 
-- **Your own sorting folders.** Set up 1–9 folders such as *Album*, *Frame* or *Share*. They're created next to your main photo folder.
+- **Your own sorting folders.** Set up 1–9 folders such as *Album*, *Frame* or *Share*. By default they're created next to your main photo folder; you can choose another place (even another drive) during setup, and move them later from settings.
 - **Moves, never copies.** A photo is copied only if you put it in two or more sorting folders. Take it out of the last one and it moves back to where it came from.
-- **Subfolders.** If your main folder has subfolders (e.g. *Haldi*, *Wedding*, *Reception*), Keepers asks whether the sorting folders should get the same subfolders, or whether all sorted photos should go in together.
+- **Subfolders.** If your main folder has subfolders (e.g. *Haldi*, *Wedding*, *Reception*), Keepers asks whether the sorting folders should get the same subfolders, or whether all sorted photos should go in together. Subfolders can be nested as deep as you like (e.g. *Wedding/Ceremony/Rings*); the sidebar shows them as a tree you can fold, and each folder shows only the photos directly inside it.
 - **Keyboard first.**
   | Key | Action |
   |---|---|
@@ -81,15 +81,23 @@ Say you pick `~/Pictures/Trip` as the main folder and create *Album* and *Frame*
 Pictures/
 ├── Trip/              ← main folder (unsorted photos stay here)
 │   ├── Day 1/
+│   │   └── Beach/
 │   └── Day 2/
 ├── Album/             ← created by Keepers
 │   ├── Day 1/         ← only with "keep the same subfolders"
+│   │   └── Beach/
 │   └── Day 2/
 └── Frame/
 ```
 
-- **Keep the same subfolders:** `Trip/Day 1/IMG_1.jpg` → `Album/Day 1/IMG_1.jpg`
-- **All together:** `Trip/Day 1/IMG_1.jpg` → `Album/IMG_1.jpg`. If another subfolder already put an `IMG_1.jpg` there, the new one is saved as `Album/Day 2 - IMG_1.jpg`. Keepers remembers where every photo came from and restores the original name when you move it back.
+- **Keep the same subfolders:** `Trip/Day 1/Beach/IMG_1.jpg` → `Album/Day 1/Beach/IMG_1.jpg`
+- **All together:** `Trip/Day 1/IMG_1.jpg` → `Album/IMG_1.jpg`. If another subfolder already put an `IMG_1.jpg` there, the new one is named after the full subfolder path, e.g. `Album/Day 1 - Beach - IMG_1.jpg`. Keepers remembers where every photo came from and restores the original name when you move it back.
+
+### Choosing where sorted photos go
+
+During setup, **Where sorted photos go → Change…** puts the sorting folders somewhere else, e.g. `D:\Sorted\Album` instead of next to `Trip`. It can't be inside the main folder. Later, **Sorting folders → Move…** moves them (and every photo in them) to a new place; moving to another drive copies the photos first, then removes the originals (on Windows it also checks the copy before removing anything).
+
+If the destination is on the same drive as the main folder, it's saved relative to it, so it keeps working when the drive is opened on the other OS. If Keepers can't find it (drive unplugged, or a path from the other OS), it says so and asks you to **Locate…** the folder. Nothing is moved until then.
 
 Settings are stored in a hidden `.keepers.json` file inside the main folder, so they move with the folder.
 

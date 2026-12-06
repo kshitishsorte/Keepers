@@ -22,6 +22,8 @@ final class FolderDraft: ObservableObject {
     @Published var folders: [SortFolder]
     @Published var mirror = true
     @Published var error: String?
+    /// Setup only: where the sorting folders go. nil = next to the main folder.
+    @Published var destination: URL?
     init(_ folders: [SortFolder]) { self.folders = folders }
 }
 
@@ -84,7 +86,24 @@ struct SetupView: View {
                     }
                 }
 
-                FolderEditor(draft: draft, parent: main.deletingLastPathComponent(), project: nil)
+                DestinationRow(title: "Where sorted photos go",
+                               path: (draft.destination ?? main.deletingLastPathComponent()).path,
+                               note: draft.destination == nil ? "Next to your main folder." : nil) {
+                    Button("Change…") {
+                        if let u = model.pickFolder(message: "Choose where the sorting folders should be made.",
+                                                    start: draft.destination ?? main.deletingLastPathComponent()) {
+                            if let err = Project.validateDestination(u, main: main, folders: draft.folders) {
+                                draft.error = err
+                            } else {
+                                draft.error = nil
+                                draft.destination = u.standardizedFileURL == main.deletingLastPathComponent().standardizedFileURL ? nil : u
+                            }
+                        }
+                    }
+                    if draft.destination != nil { Button("Use Default") { draft.destination = nil } }
+                }
+
+                FolderEditor(draft: draft, parent: draft.destination ?? main.deletingLastPathComponent(), project: nil)
 
                 if let e = draft.error { Text(e).foregroundStyle(.red).font(.callout) }
 
@@ -104,7 +123,8 @@ struct SetupView: View {
 
     private func start(hasSubs: Bool) {
         do {
-            try model.finishSetup(main: main, mirror: hasSubs ? draft.mirror : nil, folders: draft.folders)
+            try model.finishSetup(main: main, mirror: hasSubs ? draft.mirror : nil, folders: draft.folders,
+                                  destination: draft.destination)
         } catch {
             draft.error = error.localizedDescription
         }
@@ -121,7 +141,7 @@ struct FolderEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Sorting folders").font(.headline)
-            Text("Created next to your main folder, in \(parent.path). Press a folder’s number (or its letter) to move the photo there; press it again to move it back.")
+            Text("Made inside \(parent.path). Press a folder’s number (or its letter) to move the photo there; press it again to move it back.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -210,12 +230,17 @@ struct SettingsSheet: View {
                        : "Sorted photos go straight into each sorting folder (no subfolders).")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            FolderEditor(draft: draft, parent: project.parent, project: project)
+            DestinationRow(title: "Where sorted photos are", path: project.destination.path,
+                           note: model.movingDestination ? "Moving photos… Please don’t quit Keepers." : nil) {
+                Button("Move…") { moveDestination() }.disabled(model.movingDestination)
+            }
+            FolderEditor(draft: draft, parent: project.destination, project: project)
             Text("Renaming a folder here renames it on disk. A folder can only be removed once it’s empty.")
                 .font(.caption).foregroundStyle(.secondary)
             if let e = draft.error { Text(e).foregroundStyle(.red).font(.callout) }
             HStack {
                 Button("Cancel") { model.showSettings = false }.keyboardShortcut(.cancelAction)
+                    .disabled(model.movingDestination)
                 Spacer()
                 Button("Save") {
                     do {
@@ -227,10 +252,76 @@ struct SettingsSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .disabled(model.movingDestination)
             }
         }
         .padding(28)
         .frame(width: 560)
+    }
+
+    private func moveDestination() {
+        guard let u = model.pickFolder(message: "Choose where the sorting folders should move to.",
+                                       prompt: "Move Here", start: project.destination) else { return }
+        if let err = Project.validateDestination(u, main: project.main, folders: project.folders) {
+            draft.error = err
+            return
+        }
+        let names = project.folders.map(\.name).joined(separator: ", ")
+        let alert = NSAlert()
+        alert.messageText = "Move sorting folders to “\(u.lastPathComponent)”?"
+        alert.informativeText = "\(names) and every photo in them will move to \(u.path). Moving to another drive copies the photos first, which can take a while."
+        alert.addButton(withTitle: "Move")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        draft.error = nil
+        model.moveDestination(to: u) { error in draft.error = error?.localizedDescription }
+    }
+}
+
+/// "Where sorted photos go: <path> [buttons]".
+struct DestinationRow<Buttons: View>: View {
+    let title: String
+    let path: String
+    let note: String?
+    @ViewBuilder let buttons: () -> Buttons
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill").foregroundStyle(.secondary)
+                Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                buttons().controlSize(.small)
+            }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+/// Shown when the folder holding the sorting folders can't be found.
+struct MissingDestinationSheet: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Can’t find your sorted photos").font(.title3.weight(.semibold))
+            Text("The sorting folders (\(model.folders.map(\.name).joined(separator: ", "))) should be in:")
+                .foregroundStyle(.secondary)
+            Text(model.project?.destinationText ?? "").font(.callout.monospaced())
+                .textSelection(.enabled)
+            Text("Plug the drive back in, or show Keepers where the folder is now. Nothing is moved until then.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Open Another Folder…") { model.missingDestination = false; model.chooseFolderAfterMissing() }
+                Spacer()
+                Button("Try Again") { model.refresh() }
+                Button("Locate…") { model.locateDestination() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(26)
+        .frame(width: 480)
     }
 }
 

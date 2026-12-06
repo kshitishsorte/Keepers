@@ -20,6 +20,9 @@ struct RootView: View {
         .sheet(isPresented: $model.askMirror) {
             MirrorSheet().environmentObject(model).interactiveDismissDisabled()
         }
+        .sheet(isPresented: $model.missingDestination) {
+            MissingDestinationSheet().environmentObject(model).interactiveDismissDisabled()
+        }
     }
 }
 
@@ -30,10 +33,7 @@ struct ContentView: View {
         NavigationSplitView {
             List(selection: $model.selectedSub) {
                 Section("Folders") {
-                    ForEach(model.subfolders, id: \.self) { s in
-                        Label(model.label(forSub: s), systemImage: s.isEmpty ? "photo.stack" : "folder")
-                            .tag(Optional(s))
-                    }
+                    ForEach(model.sidebarRows) { SubRowView(row: $0) }
                 }
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 200, max: 300)
@@ -59,6 +59,38 @@ struct ContentView: View {
     private var subtitle: String {
         guard let p = model.current, let i = model.currentIndex else { return "" }
         return "\(p.name)  ·  \(i + 1) of \(model.visible.count)"
+    }
+}
+
+/// A sidebar row: indented by depth; folders with subfolders get an arrow that folds them.
+/// Clicking the name opens the folder, clicking the arrow only folds or unfolds it.
+struct SubRowView: View {
+    @EnvironmentObject var model: AppModel
+    let row: SubRow
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if row.hasChildren {
+                Button { model.toggleCollapsed(row.path) } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(model.collapsed.contains(row.path) ? 0 : 90))
+                        .frame(width: 14, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(model.collapsed.contains(row.path) ? "Show subfolders" : "Hide subfolders")
+                .accessibilityLabel(model.collapsed.contains(row.path) ? "Show subfolders" : "Hide subfolders")
+            } else {
+                Color.clear.frame(width: 14, height: 18)
+            }
+            Label(row.path.isEmpty ? model.label(forSub: "") : row.name,
+                  systemImage: row.path.isEmpty ? "photo.stack" : "folder")
+        }
+        .padding(.leading, CGFloat(row.depth) * 14)
+        .help(model.label(forSub: row.path))
+        .tag(Optional(row.path))
     }
 }
 

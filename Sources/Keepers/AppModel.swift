@@ -10,8 +10,14 @@ final class AppModel: ObservableObject {
     @Published var setupTarget: URL?
     @Published var showSettings = false
     @Published var askMirror = false
+    /// The folder the sorting folders are in can't be found; nothing is shown or moved until it's located.
+    @Published var missingDestination = false
+    /// Sorting folders are being moved to a new destination.
+    @Published private(set) var movingDestination = false
 
     @Published var subfolders: [String] = []
+    /// Folders the user collapsed in the sidebar. Everything starts expanded.
+    @Published var collapsed: Set<String> = []
     @Published var selectedSub: String? { didSet { if oldValue != selectedSub { openSubfolder() } } }
     @Published var bucket: String = AppModel.mainBucket { didSet { if oldValue != bucket { bucketChanged() } } }
     @Published private(set) var all: [PhotoItem] = []
@@ -41,7 +47,9 @@ final class AppModel: ObservableObject {
     // MARK: Project
 
     var folders: [SortFolder] { project?.folders ?? [] }
-    var isBusyWithDialog: Bool { setupTarget != nil || showSettings || askMirror || project == nil }
+    var isBusyWithDialog: Bool {
+        setupTarget != nil || showSettings || askMirror || missingDestination || movingDestination || project == nil
+    }
 
     func chooseFolder() {
         let panel = NSOpenPanel()
@@ -67,8 +75,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func finishSetup(main: URL, mirror: Bool?, folders: [SortFolder]) throws {
-        let p = try Project.create(main: main, mirror: mirror, folders: folders)
+    func finishSetup(main: URL, mirror: Bool?, folders: [SortFolder], destination: URL?) throws {
+        let p = try Project.create(main: main, mirror: mirror, folders: folders, destination: destination)
         setupTarget = nil
         activate(p, remember: true)
     }
@@ -84,9 +92,75 @@ final class AppModel: ObservableObject {
         currentID = nil
         image = nil
         selectedSub = nil
+        collapsed = []
         bucket = Self.mainBucket
+        subfolders = []
+        missingDestination = p.destinationMissing
+        guard !missingDestination else { return }
         refreshSubfolders()
         openSubfolder()
+    }
+
+    // MARK: Destination
+
+    /// Asks for a folder. Returns nil if cancelled.
+    func pickFolder(message: String, prompt: String = "Choose", start: URL? = nil) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = prompt
+        panel.message = message
+        panel.directoryURL = start
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// From the "can't find" sheet: open a different photo folder; if that's cancelled, ask again.
+    func chooseFolderAfterMissing() {
+        DispatchQueue.main.async {
+            self.chooseFolder()
+            if self.setupTarget == nil, self.project?.destinationMissing == true { self.missingDestination = true }
+        }
+    }
+
+    /// The destination went missing: let the user point at where the sorting folders are now.
+    func locateDestination() {
+        guard let p = project else { return }
+        let names = p.folders.map(\.name).joined(separator: ", ")
+        guard let u = pickFolder(message: "Find the folder that holds \(names).", prompt: "Use This Folder") else { return }
+        if p.foldersFound(in: u) == 0 {
+            let alert = NSAlert()
+            alert.messageText = "None of your sorting folders are in “\(u.lastPathComponent)”."
+            alert.informativeText = "Looking for: \(names). Use this folder anyway? New, empty sorting folders will be made there when you sort."
+            alert.addButton(withTitle: "Use Anyway")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        do {
+            try p.relocateDestination(to: u)
+            missingDestination = false
+            refreshSubfolders()
+            openSubfolder()
+        } catch {
+            flash(error.localizedDescription)
+        }
+    }
+
+    /// Moves the sorting folders (and every photo in them) to `dir`, off the main thread: across drives
+    /// this copies the files, which can take a while.
+    func moveDestination(to dir: URL, done: @escaping (Error?) -> Void) {
+        guard let p = project else { return }
+        movingDestination = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: Error?
+            do { try p.moveDestination(to: dir) } catch { failure = error }
+            DispatchQueue.main.async {
+                self.movingDestination = false
+                self.objectWillChange.send()
+                self.refresh()
+                done(failure)
+            }
+        }
     }
 
     func saveFolders(_ edited: [SortFolder]) throws {
@@ -116,7 +190,16 @@ final class AppModel: ObservableObject {
     func key(_ p: PhotoItem) -> String { (project?.main.path ?? "") + "|" + sub() + "/" + p.name }
     func url(_ p: PhotoItem) -> URL? { project?.readURL(p, sub: sub()) }
 
-    func label(forSub s: String) -> String { s.isEmpty ? (project?.name ?? "Photos") : s }
+    /// Full name for titles: "Wedding / Ceremony".
+    var sidebarRows: [SubRow] { SubRow.rows(subfolders, collapsed: collapsed) }
+
+    func toggleCollapsed(_ path: String) {
+        if collapsed.contains(path) { collapsed.remove(path) } else { collapsed.insert(path) }
+    }
+
+    func label(forSub s: String) -> String {
+        s.isEmpty ? (project?.name ?? "Photos") : s.replacingOccurrences(of: "/", with: " / ")
+    }
 
     // MARK: Loading
 
@@ -129,7 +212,12 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() {
-        guard project != nil else { return }
+        guard let p = project, !movingDestination else { return }
+        if p.destinationMissing {
+            missingDestination = true
+            return
+        }
+        missingDestination = false
         refreshSubfolders()
         rescan(keep: currentID)
     }
@@ -317,6 +405,25 @@ final class AppModel: ObservableObject {
             if let n = Int(ch), (1...9).contains(n) { self.toggle(at: n - 1); return nil }
             if let f = self.folders.first(where: { $0.key == ch }) { self.toggle(f.id); return nil }
             return e
+        }
+    }
+}
+
+/// One row of the sidebar tree. `path` is the subfolder path ("" for the main folder's own photos).
+struct SubRow: Identifiable, Hashable {
+    let path: String
+    let depth: Int
+    let hasChildren: Bool
+    var id: String { path }
+    var name: String { path.split(separator: "/").last.map(String.init) ?? "" }
+
+    /// Turns the parent-first list of paths into rows, leaving out anything inside a collapsed folder.
+    static func rows(_ paths: [String], collapsed: Set<String>) -> [SubRow] {
+        paths.compactMap { p in
+            let parts = p.split(separator: "/")
+            for n in parts.indices.dropLast() where collapsed.contains(parts[0...n].joined(separator: "/")) { return nil }
+            let kids = !p.isEmpty && paths.contains { $0.hasPrefix(p + "/") }
+            return SubRow(path: p, depth: max(parts.count - 1, 0), hasChildren: kids)
         }
     }
 }

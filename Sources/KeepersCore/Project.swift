@@ -30,6 +30,9 @@ public struct ProjectConfig: Codable {
     public var folders: [SortFolder]
     /// Flat mode only: folder id -> stored file name -> origin.
     public var origins: [String: [String: Origin]] = [:]
+    /// Where the sorting folders live. nil: next to the main folder. Otherwise a path relative to the
+    /// main folder with "/" between folders ("../Sorted"), or a full path when it's on another drive.
+    public var destination: String?
 
     public init(mirror: Bool?, folders: [SortFolder]) {
         self.mirror = mirror; self.folders = folders
@@ -57,6 +60,7 @@ public enum KeepersError: LocalizedError {
     case missing(String)
     case invalid(String)
     case notEmpty(String)
+    case destinationMissing(String)
 
     public var errorDescription: String? {
         switch self {
@@ -64,6 +68,7 @@ public enum KeepersError: LocalizedError {
         case .missing(let n): "Could not find \(n) on disk. Try refreshing (⌘R)."
         case .invalid(let m): m
         case .notEmpty(let n): "“\(n)” still has photos in it. Move them out before removing it."
+        case .destinationMissing(let p): "Can’t find the folder where sorted photos are kept (\(p)). Nothing was changed."
         }
     }
 }
@@ -83,6 +88,18 @@ public final class Project {
     public var folders: [SortFolder] { config.folders }
     public var mirror: Bool { config.mirror ?? true }
     public var parent: URL { main.deletingLastPathComponent() }
+    /// The folder the sorting folders are in (next to the main folder unless another one was chosen).
+    public var destination: URL {
+        Self.resolveDestination(config.destination, main: main)
+            ?? parent.appendingPathComponent(".keepers-missing-destination", isDirectory: true)
+    }
+    /// How the destination is written in the settings file (for showing when it can't be found).
+    public var destinationText: String { config.destination ?? parent.path }
+    /// True when the chosen destination isn't there (drive unplugged, or a path from the other OS).
+    public var destinationMissing: Bool {
+        var isDir: ObjCBool = false
+        return !(fm.fileExists(atPath: destination.path, isDirectory: &isDir) && isDir.boolValue)
+    }
     public var name: String { main.lastPathComponent }
 
     private init(main: URL, config: ProjectConfig) {
@@ -102,10 +119,16 @@ public final class Project {
         return Project(main: main, config: cfg)
     }
 
-    public static func create(main: URL, mirror: Bool?, folders: [SortFolder]) throws -> Project {
+    /// `destination` nil means next to the main folder.
+    public static func create(main: URL, mirror: Bool?, folders: [SortFolder], destination: URL? = nil) throws -> Project {
         let clean = folders.map(Self.cleaned)
         if let err = validate(clean, main: main) { throw KeepersError.invalid(err) }
-        let p = Project(main: main, config: ProjectConfig(mirror: mirror, folders: clean))
+        var cfg = ProjectConfig(mirror: mirror, folders: clean)
+        if let d = destination {
+            if let err = validateDestination(d, main: main, folders: clean) { throw KeepersError.invalid(err) }
+            cfg.destination = encodeDestination(d, main: main)
+        }
+        let p = Project(main: main, config: cfg)
         for f in clean { try p.makeFolder(f) }
         try p.save()
         return p
@@ -146,14 +169,98 @@ public final class Project {
 
     private func save() throws {
         let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try enc.encode(_config)
         try data.write(to: Self.configURL(main), options: .atomic)
     }
 
+    // MARK: Destination
+
+    private static func real(_ u: URL) -> URL { u.standardizedFileURL.resolvingSymlinksInPath() }
+
+    /// Returns an error message, or nil if sorting folders with these names can go in `dir`.
+    public static func validateDestination(_ dir: URL, main: URL, folders: [SortFolder] = []) -> String? {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            return "That folder doesn’t exist."
+        }
+        let d = real(dir).pathComponents, m = real(main).pathComponents
+        if d.count >= m.count, Array(d.prefix(m.count)) == m {
+            return "Sorted photos can’t go inside the main folder. Pick a folder outside it."
+        }
+        for f in folders.map(cleaned) {
+            let fp = d + [f.name]
+            if m.count >= fp.count, Array(m.prefix(fp.count)).map({ $0.lowercased() }) == fp.map({ $0.lowercased() }) {
+                return "The main folder is inside “\(f.name)” there, so that sorting folder can’t go in this folder."
+            }
+        }
+        return nil
+    }
+
+    /// nil when `dir` is the main folder's parent (the default). A relative path ("../Sorted") when it's on the
+    /// same drive, so the settings keep working if the drive is opened on the other OS; otherwise the full path.
+    public static func encodeDestination(_ dir: URL, main: URL) -> String? {
+        let d = real(dir), m = real(main)
+        if d.path == real(main.deletingLastPathComponent()).path { return nil }
+        let vd = try? d.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier as? NSObject
+        let vm = try? m.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier as? NSObject
+        guard let vd, let vm, vd.isEqual(vm) else { return d.path }
+        let a = m.pathComponents, b = d.pathComponents
+        var i = 0
+        while i < min(a.count, b.count), a[i] == b[i] { i += 1 }
+        return (Array(repeating: "..", count: a.count - i) + b[i...]).joined(separator: "/")
+    }
+
+    /// The folder a saved destination points to, or nil if it can't be used on this Mac (e.g. a Windows path).
+    public static func resolveDestination(_ text: String?, main: URL) -> URL? {
+        guard let t = text, !t.isEmpty else { return main.deletingLastPathComponent() }
+        if t.hasPrefix("/") { return URL(fileURLWithPath: t, isDirectory: true).standardizedFileURL }
+        if t.contains("\\") || (t.count >= 2 && t.dropFirst().first == ":") { return nil }   // Windows path
+        return main.appendingPathComponent(t, isDirectory: true).standardizedFileURL
+    }
+
+    private func requireDestination() throws {
+        if destinationMissing { throw KeepersError.destinationMissing(destinationText) }
+    }
+
+    /// Moves every sorting folder into `dir` and remembers it. Checks everything first; if a move fails
+    /// part-way, the folders already moved are put back.
+    public func moveDestination(to dir: URL) throws {
+        try requireDestination()
+        if let err = Self.validateDestination(dir, main: main, folders: folders) { throw KeepersError.invalid(err) }
+        if Self.real(dir).path == Self.real(destination).path { return }
+        let moves = folders.map { (folderURL($0), dir.appendingPathComponent($0.name, isDirectory: true)) }
+        for (_, to) in moves where fm.fileExists(atPath: to.path) { throw KeepersError.alreadyExists(to.path) }
+        var done: [(URL, URL)] = []
+        do {
+            for (from, to) in moves where fm.fileExists(atPath: from.path) {
+                try fm.moveItem(at: from, to: to)
+                done.append((from, to))
+            }
+        } catch {
+            for (from, to) in done.reversed() { try? fm.moveItem(at: to, to: from) }
+            throw error
+        }
+        lock.lock(); _config.destination = Self.encodeDestination(dir, main: main); lock.unlock()
+        try save()
+    }
+
+    /// Points the project at a folder that already holds its sorting folders (after a drive letter changed,
+    /// or when opening on the other OS). Nothing is moved.
+    public func relocateDestination(to dir: URL) throws {
+        if let err = Self.validateDestination(dir, main: main, folders: folders) { throw KeepersError.invalid(err) }
+        lock.lock(); _config.destination = Self.encodeDestination(dir, main: main); lock.unlock()
+        try save()
+    }
+
+    /// How many of the sorting folders exist inside `dir`.
+    public func foldersFound(in dir: URL) -> Int {
+        folders.filter { fm.fileExists(atPath: dir.appendingPathComponent($0.name).path) }.count
+    }
+
     // MARK: Paths
 
-    public func folderURL(_ f: SortFolder) -> URL { parent.appendingPathComponent(f.name, isDirectory: true) }
+    public func folderURL(_ f: SortFolder) -> URL { destination.appendingPathComponent(f.name, isDirectory: true) }
     public func folder(_ id: String) -> SortFolder? { folders.first { $0.id == id } }
 
     public func mainDir(_ sub: String) -> URL {
@@ -183,11 +290,15 @@ public final class Project {
     static func isPhoto(_ u: URL) -> Bool { extensions.contains(u.pathExtension.lowercased()) }
 
     private func entries(_ dir: URL) -> (dirs: [String], photos: [String]) {
-        let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey],
-                                                 options: [.skipsHiddenFiles])) ?? []
+        let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                                                 options: [.skipsHiddenFiles, .skipsPackageDescendants])) ?? []
         var d: [String] = [], p: [String] = []
         for u in items {
-            if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { d.append(u.lastPathComponent) }
+            let rv = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            if rv?.isDirectory == true {
+                // Packages such as a Photos library look like folders but aren't ones to sort.
+                if rv?.isPackage != true { d.append(u.lastPathComponent) }
+            }
             else if Self.isPhoto(u) { p.append(u.lastPathComponent) }
         }
         return (d, p)
@@ -202,28 +313,57 @@ public final class Project {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    /// Groups to show in the sidebar: subfolder names, plus "" for photos sitting directly in the main folder.
+    /// Every folder below `dir`, as paths relative to it ("Wedding", "Wedding/Ceremony", …).
+    /// Hidden folders and symbolic links are skipped.
+    private func nestedDirs(_ dir: URL, prefix: String = "", into out: inout Set<String>, rootHasPhotos: inout Bool) {
+        let e = entries(dir)
+        if prefix.isEmpty, !e.photos.isEmpty { rootHasPhotos = true }
+        for d in e.dirs {
+            let rel = prefix.isEmpty ? d : prefix + "/" + d
+            out.insert(rel)
+            nestedDirs(dir.appendingPathComponent(d, isDirectory: true), prefix: rel, into: &out, rootHasPhotos: &rootHasPhotos)
+        }
+    }
+
+    /// Groups to show in the sidebar: nested subfolder paths joined with "/" ("Wedding", "Wedding/Ceremony"),
+    /// plus "" for photos sitting directly in the main folder. Parents always come before their children.
     public func subfolders() -> [String] {
         let cfg = config
-        let top = entries(main)
-        var names = Set(top.dirs)
-        var loose = !top.photos.isEmpty
+        var names = Set<String>()
+        var loose = false
+        nestedDirs(main, into: &names, rootHasPhotos: &loose)
         for f in cfg.folders {
-            let e = entries(folderURL(f))
             if cfg.mirror ?? true {
-                names.formUnion(e.dirs)
-                if !e.photos.isEmpty { loose = true }
+                nestedDirs(folderURL(f), into: &names, rootHasPhotos: &loose)
             } else {
+                let e = entries(folderURL(f))
                 let map = cfg.origins[f.id] ?? [:]
                 for (stored, o) in map where e.photos.contains(stored) {
-                    if o.sub.isEmpty { loose = true } else { names.insert(o.sub) }
+                    if o.sub.isEmpty { loose = true } else { names.formUnion(Self.withParents(o.sub)) }
                 }
                 if e.photos.contains(where: { map[$0] == nil }) { loose = true }
             }
         }
-        var list = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        var list = names.sorted(by: Self.pathOrder)
         if loose || list.isEmpty { list.insert("", at: 0) }
         return list
+    }
+
+    /// "a/b/c" -> ["a", "a/b", "a/b/c"].
+    static func withParents(_ sub: String) -> [String] {
+        let parts = sub.split(separator: "/").map(String.init)
+        return parts.indices.map { parts[0...$0].joined(separator: "/") }
+    }
+
+    /// Orders paths folder by folder, so "Wedding/Ceremony" sorts right after "Wedding" (not after "Wedding 2").
+    static func pathOrder(_ a: String, _ b: String) -> Bool {
+        let x = a.split(separator: "/"), y = b.split(separator: "/")
+        for (p, q) in zip(x, y) where p != q {
+            let r = String(p).localizedStandardCompare(String(q))
+            if r != .orderedSame { return r == .orderedAscending }
+            return p < q
+        }
+        return x.count < y.count
     }
 
     /// Every photo of one subfolder, wherever it currently lives, sorted by time taken.
@@ -311,6 +451,7 @@ public final class Project {
     @discardableResult
     public func toggle(_ folderID: String, _ p: PhotoItem, sub: String) throws -> PhotoItem {
         guard let f = folder(folderID) else { throw KeepersError.invalid("That sorting folder no longer exists.") }
+        try requireDestination()
         let base = folderURL(f)
         let back = mainURL(sub, p.name)
         var q = p
@@ -354,12 +495,13 @@ public final class Project {
         return q
     }
 
-    /// Flat mode: keep the original name unless it clashes, then prefix the subfolder name.
+    /// Flat mode: keep the original name unless it clashes, then prefix the subfolder path
+    /// ("Wedding - Ceremony - IMG_1.jpg").
     private func freeFlatName(_ folderID: String, base: URL, sub: String, name: String) -> String {
         let taken = Set(config.origins[folderID]?.keys.map { $0 } ?? [])
         func free(_ n: String) -> Bool { !taken.contains(n) && !fm.fileExists(atPath: base.appendingPathComponent(n).path) }
         if free(name) { return name }
-        let first = sub.isEmpty ? name : "\(sub) - \(name)"
+        let first = sub.isEmpty ? name : sub.replacingOccurrences(of: "/", with: " - ") + " - " + name
         if free(first) { return first }
         let ext = (first as NSString).pathExtension
         let stem = (first as NSString).deletingPathExtension
@@ -396,8 +538,10 @@ public final class Project {
     /// Applies an edited folder list: new ids are created, changed names are renamed on disk,
     /// missing ids are removed (only allowed when empty). Keys can change freely.
     public func updateFolders(_ edited: [SortFolder]) throws {
+        try requireDestination()
         let new = edited.map(Self.cleaned)
         if let err = Self.validate(new, main: main) { throw KeepersError.invalid(err) }
+        if let err = Self.validateDestination(destination, main: main, folders: new) { throw KeepersError.invalid(err) }
         let old = folders
         let removed = old.filter { o in !new.contains { $0.id == o.id } }
         let renamed = new.compactMap { n -> (SortFolder, SortFolder)? in
@@ -420,7 +564,7 @@ public final class Project {
         }
         for (o, n) in renamed {
             if o.name.lowercased() == n.name.lowercased() {
-                let tmp = parent.appendingPathComponent(".keepers-rename-\(UUID().uuidString)")
+                let tmp = destination.appendingPathComponent(".keepers-rename-\(UUID().uuidString)")
                 try fm.moveItem(at: folderURL(o), to: tmp)
                 try fm.moveItem(at: tmp, to: folderURL(n))
             } else if fm.fileExists(atPath: folderURL(o).path) {

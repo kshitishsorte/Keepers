@@ -37,6 +37,9 @@ public sealed class ProjectConfig
     [JsonPropertyName("folders")] public List<SortFolder> Folders { get; set; } = new();
     /// <summary>Flat mode only: folder id -> stored file name -> origin.</summary>
     [JsonPropertyName("origins")] public Dictionary<string, Dictionary<string, Origin>> Origins { get; set; } = new();
+    /// <summary>Where the sorting folders live. null: next to the main folder. Otherwise a path relative to the
+    /// main folder with "/" between folders ("../Sorted"), or a full path when it's on another drive.</summary>
+    [JsonPropertyName("destination")] public string? Destination { get; set; }
 }
 
 /// <summary>One photo, identified by its original file name inside a subfolder of the main folder.</summary>
@@ -80,6 +83,12 @@ public sealed class Project
     public IReadOnlyList<SortFolder> Folders => Config.Folders;
     public bool Mirror => Config.Mirror ?? true;
     public string Parent => Path.GetDirectoryName(Main) ?? Main;
+    /// <summary>The folder the sorting folders are in (next to the main folder unless another one was chosen).</summary>
+    public string Destination => ResolveDestination(Config.Destination, Main) ?? Path.Combine(Parent, ".keepers-missing-destination");
+    /// <summary>How the destination is written in the settings file (for showing when it can't be found).</summary>
+    public string DestinationText => Config.Destination ?? Parent;
+    /// <summary>True when the chosen destination isn't there (drive unplugged, or a path from the other OS).</summary>
+    public bool DestinationMissing => !Directory.Exists(Destination);
     public string Name => Path.GetFileName(Main);
 
     // ───────────── create / load
@@ -96,11 +105,18 @@ public sealed class Project
         return new Project(main, cfg);
     }
 
-    public static Project Create(string main, bool? mirror, IEnumerable<SortFolder> folders)
+    /// <summary><paramref name="destination"/> null means next to the main folder.</summary>
+    public static Project Create(string main, bool? mirror, IEnumerable<SortFolder> folders, string? destination = null)
     {
         var clean = folders.Select(Cleaned).ToList();
         if (Validate(clean, main) is { } err) throw new KeepersException(err);
-        var p = new Project(main, new ProjectConfig { Mirror = mirror, Folders = clean });
+        var cfg = new ProjectConfig { Mirror = mirror, Folders = clean };
+        if (destination is not null)
+        {
+            if (ValidateDestination(destination, main, clean) is { } derr) throw new KeepersException(derr);
+            cfg.Destination = EncodeDestination(destination, main);
+        }
+        var p = new Project(main, cfg);
         foreach (var f in clean) p.MakeFolder(f);
         p.Save();
         return p;
@@ -159,11 +175,126 @@ public sealed class Project
         try { File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.Hidden); } catch { /* not important */ }
     }
 
+    // ───────────── destination
+
+    static string Full(string p) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
+    static bool SameOrInside(string inner, string outer)
+    {
+        var i = Full(inner); var o = Full(outer);
+        return Names.Equals(i, o) || i.StartsWith(o + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Returns an error message, or null if sorting folders with these names can go in <paramref name="dir"/>.</summary>
+    public static string? ValidateDestination(string dir, string main, IEnumerable<SortFolder>? folders = null)
+    {
+        if (!Directory.Exists(dir)) return "That folder doesn’t exist.";
+        if (SameOrInside(dir, main)) return "Sorted photos can’t go inside the main folder. Pick a folder outside it.";
+        foreach (var f in (folders ?? []).Select(Cleaned))
+            if (SameOrInside(main, Path.Combine(dir, f.Name)))
+                return $"The main folder is inside “{f.Name}” there, so that sorting folder can’t go in this folder.";
+        return null;
+    }
+
+    /// <summary>null when <paramref name="dir"/> is the main folder's parent (the default). A relative path ("../Sorted")
+    /// when it's on the same drive, so the settings keep working if the drive is opened on the other OS; otherwise the full path.</summary>
+    public static string? EncodeDestination(string dir, string main)
+    {
+        var d = Full(dir); var m = Full(main);
+        if (Names.Equals(d, Path.GetDirectoryName(m) ?? m)) return null;
+        if (!Names.Equals(Path.GetPathRoot(d), Path.GetPathRoot(m))) return d;
+        return Path.GetRelativePath(m, d).Replace(Path.DirectorySeparatorChar, '/');
+    }
+
+    /// <summary>The folder a saved destination points to, or null if it can't be used here (e.g. a Mac path).</summary>
+    public static string? ResolveDestination(string? text, string main)
+    {
+        if (string.IsNullOrEmpty(text)) return Path.GetDirectoryName(Full(main)) ?? main;
+        if (text.StartsWith('/')) return OperatingSystem.IsWindows() ? null : text;   // a Mac path
+        if (Path.IsPathFullyQualified(text)) return text;
+        return Full(Path.Combine(main, Os(text)));
+    }
+
+    void RequireDestination()
+    {
+        if (DestinationMissing)
+            throw new KeepersException($"Can’t find the folder where sorted photos are kept ({DestinationText}). Nothing was changed.");
+    }
+
+    /// <summary>Moves every sorting folder into <paramref name="dir"/> and remembers it. Checks everything first;
+    /// if a move fails part-way, the folders already moved are put back.</summary>
+    public void MoveDestination(string dir)
+    {
+        RequireDestination();
+        if (ValidateDestination(dir, Main, Folders) is { } err) throw new KeepersException(err);
+        if (Names.Equals(Full(dir), Full(Destination))) return;
+        var moves = Folders.Select(f => (from: FolderPath(f), to: Path.Combine(dir, f.Name))).ToList();
+        foreach (var (_, to) in moves)
+            if (Directory.Exists(to) || File.Exists(to)) throw new KeepersException($"A file or folder already exists at {to}. Nothing was changed.");
+        var done = new List<(string from, string to)>();
+        try
+        {
+            foreach (var (from, to) in moves.Where(m => Directory.Exists(m.from)))
+            {
+                MoveDir(from, to);
+                done.Add((from, to));
+            }
+        }
+        catch
+        {
+            for (var i = done.Count - 1; i >= 0; i--) try { MoveDir(done[i].to, done[i].from); } catch { /* best effort */ }
+            throw;
+        }
+        lock (_lock) _config.Destination = EncodeDestination(dir, Main);
+        Save();
+    }
+
+    /// <summary>Moves a folder, also to another drive: there it copies everything, checks the copy, then removes the original.</summary>
+    static void MoveDir(string from, string to)
+    {
+        if (Names.Equals(Path.GetPathRoot(Full(from)), Path.GetPathRoot(Full(to)))) { Directory.Move(from, to); return; }
+        try
+        {
+            CopyDir(from, to);
+            long Size(string d) => new DirectoryInfo(d).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length);
+            int Count(string d) => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories).Count();
+            if (Count(from) != Count(to) || Size(from) != Size(to)) throw new KeepersException("The copy didn’t match the original. Nothing was removed.");
+        }
+        catch
+        {
+            try { if (Directory.Exists(to)) Directory.Delete(to, true); } catch { /* leave it */ }
+            throw;
+        }
+        Directory.Delete(from, true);
+    }
+
+    static void CopyDir(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var f in Directory.EnumerateFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), overwrite: false);
+        foreach (var d in Directory.EnumerateDirectories(from)) CopyDir(d, Path.Combine(to, Path.GetFileName(d)));
+    }
+
+    /// <summary>Points the project at a folder that already holds its sorting folders (after a drive letter changed,
+    /// or when opening on the other OS). Nothing is moved.</summary>
+    public void RelocateDestination(string dir)
+    {
+        if (ValidateDestination(dir, Main, Folders) is { } err) throw new KeepersException(err);
+        lock (_lock) _config.Destination = EncodeDestination(dir, Main);
+        Save();
+    }
+
+    /// <summary>How many of the sorting folders exist inside <paramref name="dir"/>.</summary>
+    public int FoldersFoundIn(string dir) => Folders.Count(f => Directory.Exists(Path.Combine(dir, f.Name)));
+
     // ───────────── paths
 
-    public string FolderPath(SortFolder f) => Path.Combine(Parent, f.Name);
+    public string FolderPath(SortFolder f) => Path.Combine(Destination, f.Name);
     public SortFolder? Folder(string id) => Folders.FirstOrDefault(f => f.Id == id);
-    public string MainDir(string sub) => sub.Length == 0 ? Main : Path.Combine(Main, sub);
+    public string MainDir(string sub) => sub.Length == 0 ? Main : Path.Combine(Main, Os(sub));
+
+    /// <summary>Subfolder paths are kept with "/" between folders ("Wedding/Ceremony"), the same as on the Mac,
+    /// so settings files work on both. This turns one into a Windows path.</summary>
+    static string Os(string sub) => sub.Replace('/', Path.DirectorySeparatorChar);
     public string MainPath(string sub, string name) => Path.Combine(MainDir(sub), name);
 
     /// <summary>Where the photo can be read from right now.</summary>
@@ -182,7 +313,7 @@ public sealed class Project
         Directory.CreateDirectory(path);
     }
 
-    static string Rel(string sub, string name) => sub.Length == 0 ? name : Path.Combine(sub, name);
+    static string Rel(string sub, string name) => sub.Length == 0 ? name : Path.Combine(Os(sub), name);
 
     // ───────────── listing
 
@@ -199,7 +330,11 @@ public sealed class Project
         foreach (var i in new DirectoryInfo(dir).EnumerateFileSystemInfos())
         {
             if (Hidden(i)) continue;
-            if (i is DirectoryInfo) d.Add(i.Name);
+            if (i is DirectoryInfo)
+            {
+                // Links and junctions are skipped so a folder can't contain itself.
+                if ((i.Attributes & FileAttributes.ReparsePoint) == 0) d.Add(i.Name);
+            }
             else if (IsPhoto(i.Name)) p.Add(i.Name);
         }
         return (d, p);
@@ -213,34 +348,66 @@ public sealed class Project
         return list;
     }
 
-    /// <summary>Groups for the sidebar: subfolder names, plus "" for photos directly in the main folder.</summary>
+    /// <summary>Every folder below <paramref name="dir"/>, as paths relative to it ("Wedding", "Wedding/Ceremony", …).</summary>
+    static void NestedDirs(string dir, string prefix, HashSet<string> into, ref bool rootHasPhotos)
+    {
+        var e = Entries(dir);
+        if (prefix.Length == 0 && e.photos.Count > 0) rootHasPhotos = true;
+        foreach (var d in e.dirs)
+        {
+            var rel = prefix.Length == 0 ? d : prefix + "/" + d;
+            into.Add(rel);
+            NestedDirs(Path.Combine(dir, d), rel, into, ref rootHasPhotos);
+        }
+    }
+
+    /// <summary>Groups for the sidebar: nested subfolder paths joined with "/" ("Wedding", "Wedding/Ceremony"),
+    /// plus "" for photos directly in the main folder. Parents always come before their children.</summary>
     public List<string> Subfolders()
     {
         var cfg = Config;
-        var top = Entries(Main);
-        var names = new HashSet<string>(top.dirs, Names);
-        var loose = top.photos.Count > 0;
+        var names = new HashSet<string>(Names);
+        var loose = false;
+        NestedDirs(Main, "", names, ref loose);
         foreach (var f in cfg.Folders)
         {
-            var e = Entries(FolderPath(f));
             if (cfg.Mirror ?? true)
             {
-                names.UnionWith(e.dirs);
-                if (e.photos.Count > 0) loose = true;
+                NestedDirs(FolderPath(f), "", names, ref loose);
             }
             else
             {
+                var e = Entries(FolderPath(f));
                 var map = cfg.Origins.GetValueOrDefault(f.Id) ?? new Dictionary<string, Origin>(Names);
                 var files = new HashSet<string>(e.photos, Names);
                 foreach (var (stored, o) in map)
-                    if (files.Contains(stored)) { if (o.Sub.Length == 0) loose = true; else names.Add(o.Sub); }
+                    if (files.Contains(stored)) { if (o.Sub.Length == 0) loose = true; else names.UnionWith(WithParents(o.Sub)); }
                 if (e.photos.Any(n => !map.ContainsKey(n))) loose = true;
             }
         }
         var list = names.ToList();
-        list.Sort(NaturalComparer.Instance);
+        list.Sort(PathOrder);
         if (loose || list.Count == 0) list.Insert(0, "");
         return list;
+    }
+
+    /// <summary>"a/b/c" -> ["a", "a/b", "a/b/c"].</summary>
+    public static IEnumerable<string> WithParents(string sub)
+    {
+        var parts = sub.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < parts.Length; i++) yield return string.Join('/', parts[..(i + 1)]);
+    }
+
+    /// <summary>Orders paths folder by folder, so "Wedding/Ceremony" sorts right after "Wedding" (not after "Wedding 2").</summary>
+    public static int PathOrder(string a, string b)
+    {
+        var x = a.Split('/'); var y = b.Split('/');
+        for (var i = 0; i < Math.Min(x.Length, y.Length); i++)
+        {
+            var r = NaturalComparer.Instance.Compare(x[i], y[i]);
+            if (r != 0) return r;
+        }
+        return x.Length.CompareTo(y.Length);
     }
 
     /// <summary>Every photo of one subfolder, wherever it currently lives, sorted by time taken.</summary>
@@ -262,7 +429,7 @@ public sealed class Project
             var root = FolderPath(f);
             if (cfg.Mirror ?? true)
             {
-                var dir = sub.Length == 0 ? root : Path.Combine(root, sub);
+                var dir = sub.Length == 0 ? root : Path.Combine(root, Os(sub));
                 foreach (var n in Entries(dir).photos) Touch(n, s => s[f.Id] = Rel(sub, n));
             }
             else
@@ -332,6 +499,7 @@ public sealed class Project
     public PhotoItem Toggle(string folderId, PhotoItem p, string sub)
     {
         var f = Folder(folderId) ?? throw new KeepersException("That sorting folder no longer exists.");
+        RequireDestination();
         var root = FolderPath(f);
         var back = MainPath(sub, p.Name);
         var stored = new Dictionary<string, string>(p.Stored);
@@ -388,13 +556,14 @@ public sealed class Project
         return p with { InMain = nowInMain, Stored = stored };
     }
 
-    /// <summary>Flat mode: keep the original name unless it clashes, then prefix the subfolder name.</summary>
+    /// <summary>Flat mode: keep the original name unless it clashes, then prefix the subfolder path
+    /// ("Wedding - Ceremony - IMG_1.jpg").</summary>
     string FreeFlatName(string folderId, string root, string sub, string name)
     {
         var taken = Config.Origins.GetValueOrDefault(folderId)?.Keys.ToHashSet(Names) ?? new HashSet<string>(Names);
         bool Free(string n) => !taken.Contains(n) && !File.Exists(Path.Combine(root, n));
         if (Free(name)) return name;
-        var first = sub.Length == 0 ? name : $"{sub} - {name}";
+        var first = sub.Length == 0 ? name : $"{sub.Replace("/", " - ")} - {name}";
         if (Free(first)) return first;
         var stem = Path.GetFileNameWithoutExtension(first);
         var ext = Path.GetExtension(first);
@@ -441,8 +610,10 @@ public sealed class Project
     /// </summary>
     public void UpdateFolders(IEnumerable<SortFolder> edited)
     {
+        RequireDestination();
         var updated = edited.Select(Cleaned).ToList();
         if (Validate(updated, Main) is { } err) throw new KeepersException(err);
+        if (ValidateDestination(Destination, Main, updated) is { } derr) throw new KeepersException(derr);
         var old = Folders.ToList();
         var removed = old.Where(o => updated.All(n => n.Id != o.Id)).ToList();
         var renamed = updated.Select(n => (o: old.FirstOrDefault(o => o.Id == n.Id), n))
@@ -461,7 +632,7 @@ public sealed class Project
             if (!Directory.Exists(FolderPath(o))) { MakeFolder(n); continue; }
             if (Names.Equals(o.Name, n.Name))   // only the letter case changed
             {
-                var tmp = Path.Combine(Parent, ".keepers-rename-" + Guid.NewGuid().ToString("N"));
+                var tmp = Path.Combine(Destination, ".keepers-rename-" + Guid.NewGuid().ToString("N"));
                 Directory.Move(FolderPath(o), tmp);
                 Directory.Move(tmp, FolderPath(n));
             }
