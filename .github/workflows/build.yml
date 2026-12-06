@@ -1,0 +1,86 @@
+name: Build
+
+# Builds Keepers for Windows and macOS on every push.
+# Pushing a tag like v1.0.1 also publishes the downloads on a GitHub Release.
+# To add downloads to an existing release, run this workflow by hand and enter its tag.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Attach the builds to this existing release tag (e.g. v1.0.0). Leave empty to only build.'
+        required: false
+
+permissions:
+  contents: write   # needed only to attach files to a release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: File-rule checks
+        run: dotnet run -c Release --project windows/Keepers.CoreCheck -- "$env:RUNNER_TEMP\keepers-check"
+
+      - name: Build Keepers.exe (x64 and ARM64)
+        run: |
+          foreach ($arch in 'x64', 'arm64') {
+            dotnet publish windows/Keepers.Win -c Release -r "win-$arch" --self-contained true `
+              -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+              -p:EnableCompressionInSingleFile=true -p:DebugType=none -o "out/$arch"
+            Compress-Archive -Path "out/$arch/Keepers.exe" -DestinationPath "Keepers-windows-$arch.zip"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keepers-windows
+          path: Keepers-windows-*.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: File-rule checks
+        run: |
+          swift build -c release --product CoreCheck
+          "$(swift build -c release --product CoreCheck --show-bin-path)/CoreCheck" "$RUNNER_TEMP/keepers-check"
+
+      - name: Build Keepers.app (Apple silicon + Intel)
+        run: |
+          TAG="${{ inputs.tag }}"
+          [[ -z "$TAG" && "$GITHUB_REF_TYPE" == tag ]] && TAG="$GITHUB_REF_NAME"
+          VERSION="${TAG#v}"
+          APP_DIR="$PWD/out" UNIVERSAL=1 VERSION="${VERSION:-0.0.0-dev}" ./build-app.sh
+          lipo -archs out/Keepers.app/Contents/MacOS/Keepers
+          ditto -c -k --keepParent out/Keepers.app Keepers-macos.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keepers-macos
+          path: Keepers-macos.zip
+
+  release:
+    needs: [windows, macos]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            Keepers-windows-*.zip
+            Keepers-macos.zip

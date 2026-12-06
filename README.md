@@ -52,7 +52,17 @@ dotnet publish windows/Keepers.Win -c Release -r win-x64 --self-contained true -
 
 ### macOS
 
-Requires macOS 14 or later and Apple's Swift toolchain (Xcode or the Command Line Tools).
+Download `Keepers-macos.zip` from the [Releases](https://github.com/kshitishsorte/Keepers/releases) page, unzip it and drag **Keepers.app** into **Applications**. It runs on Apple silicon and Intel Macs with macOS 14 or later.
+
+The app isn't notarized by Apple, so the first time macOS says it *“can’t be opened”* or *“can’t check it for malicious software”*. To allow it once:
+
+1. Try to open Keepers, then click **Done** (or **OK**).
+2. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Keepers.
+3. Confirm with your password. After that it opens normally.
+
+Or in Terminal: `xattr -dr com.apple.quarantine /Applications/Keepers.app`
+
+**Build it yourself** (needs Apple's Swift toolchain: Xcode or the Command Line Tools):
 
 ```bash
 xcode-select --install          # only if you don't have Xcode or the Command Line Tools
@@ -61,7 +71,7 @@ cd Keepers
 ./build-app.sh                  # builds /Applications/Keepers.app
 ```
 
-To build somewhere else: `APP_DIR=~/Desktop ./build-app.sh`.
+To build somewhere else: `APP_DIR=~/Desktop ./build-app.sh`. For one app that runs on both Apple silicon and Intel: `UNIVERSAL=1 ./build-app.sh`.
 
 ## How files are organised
 
@@ -103,7 +113,7 @@ windows/                      Windows
 ├── Keepers.Win/              WPF app
 └── Keepers.CoreCheck/        the same self-test, plus Mac-file compatibility checks
 Tools/make-icon.swift         draws the app icon (.icns, .png, .ico)
-.github/workflows/windows.yml builds Keepers.exe on every push; tags (v*) publish a release
+.github/workflows/build.yml   builds Keepers.exe and Keepers.app on every push; tags (v*) publish a release
 ```
 
 Windows file-rule checks:
