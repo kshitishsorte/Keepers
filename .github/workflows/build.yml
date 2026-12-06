@@ -32,8 +32,12 @@ jobs:
 
       - name: Build Keepers.exe (x64 and ARM64)
         run: |
+          $tag = "${{ inputs.tag }}"
+          if (-not $tag -and $env:GITHUB_REF_TYPE -eq 'tag') { $tag = $env:GITHUB_REF_NAME }
+          $version = if ($tag) { $tag.TrimStart('v') } else { '0.0.0-dev' }
           foreach ($arch in 'x64', 'arm64') {
             dotnet publish windows/Keepers.Win -c Release -r "win-$arch" --self-contained true `
+              -p:Version=$version `
               -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
               -p:EnableCompressionInSingleFile=true -p:DebugType=none -o "out/$arch"
             Compress-Archive -Path "out/$arch/Keepers.exe" -DestinationPath "Keepers-windows-$arch.zip"
