@@ -12,6 +12,8 @@
     <Product>Keepers</Product>
     <Version>1.0.0</Version>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- Ignore DOTNET_STARTUP_HOOKS, so no other program can load its code into Keepers at startup. -->
+    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
 
   <ItemGroup>

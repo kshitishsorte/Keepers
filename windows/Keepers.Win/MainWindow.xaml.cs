@@ -46,6 +46,7 @@ public partial class MainWindow : Window
             DarkTitleBar.Apply(this);
             Images.UpdateScreen();
             HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(WndProc);
+            AddCaptureMenuItem();
         };
         PreviewKeyDown += OnKey;
         Activated += (_, _) => { if (!_dialogOpen) Refresh(); };
@@ -759,8 +760,44 @@ public partial class MainWindow : Window
         Application.Current.Shutdown();
     }
 
+    // ───────────── "Hide from screen capture" in the window menu (click the icon or Alt+Space)
+
+    const int CaptureMenuId = 0x4B50;
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr hwnd, bool revert);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool AppendMenuW(IntPtr menu, uint flags, nuint id, string? text);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint CheckMenuItem(IntPtr menu, uint id, uint check);
+
+    void AddCaptureMenuItem()
+    {
+        var menu = GetSystemMenu(new WindowInteropHelper(this).Handle, false);
+        if (menu == IntPtr.Zero) return;
+        const uint MF_SEPARATOR = 0x800, MF_STRING = 0;
+        AppendMenuW(menu, MF_SEPARATOR, 0, null);
+        AppendMenuW(menu, MF_STRING, CaptureMenuId, "Hide Keepers from screen capture");
+        UpdateCaptureMenuItem();
+    }
+
+    void UpdateCaptureMenuItem()
+    {
+        const uint MF_CHECKED = 0x8, MF_UNCHECKED = 0;
+        var menu = GetSystemMenu(new WindowInteropHelper(this).Handle, false);
+        if (menu != IntPtr.Zero) CheckMenuItem(menu, CaptureMenuId, ProcessShield.HideFromCapture ? MF_CHECKED : MF_UNCHECKED);
+    }
+
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        const int WM_SYSCOMMAND = 0x0112;
+        if (msg == WM_SYSCOMMAND && (wParam.ToInt64() & 0xFFF0) == CaptureMenuId)
+        {
+            ProcessShield.HideFromCapture = !ProcessShield.HideFromCapture;
+            UpdateCaptureMenuItem();
+            Flash(ProcessShield.HideFromCapture
+                ? "Keepers is hidden from screenshots and screen recording by other apps."
+                : "Other apps can now capture Keepers’ window.");
+            handled = true;
+            return IntPtr.Zero;
+        }
         const int WM_MOUSEHWHEEL = 0x020E;
         if (msg == WM_MOUSEHWHEEL && Photo.IsMouseOver)
         {

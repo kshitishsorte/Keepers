@@ -46,6 +46,10 @@ jobs:
             Compress-Archive -Path "out/$arch/Keepers.exe" -DestinationPath "Keepers-windows-$arch.zip"
           }
 
+      - name: Protection checks (other apps can't get into Keepers)
+        shell: pwsh
+        run: ./windows/shield-check.ps1 -Exe "$PWD/out/x64/Keepers.exe" -Work "$env:RUNNER_TEMP\keepers-shield"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: Keepers-windows
@@ -71,6 +75,18 @@ jobs:
           APP_DIR="$PWD/out" UNIVERSAL=1 VERSION="${VERSION:-0.0.0-dev}" ./build-app.sh
           lipo -archs out/Keepers.app/Contents/MacOS/Keepers
           ditto -c -k --keepParent out/Keepers.app Keepers-macos.zip
+
+      - name: Protection checks (hardened runtime, no exceptions)
+        run: |
+          codesign -dv out/Keepers.app 2>&1 | tee sig.txt
+          grep -q 'flags=.*runtime' sig.txt || { echo "FAIL hardened runtime is off"; exit 1; }
+          ENT="$(codesign -d --entitlements - --xml out/Keepers.app 2>/dev/null || true)"
+          echo "entitlements: ${ENT:-none}"
+          for bad in get-task-allow disable-library-validation allow-dyld-environment-variables \
+                     allow-unsigned-executable-memory allow-jit disable-executable-page-protection; do
+            if grep -q "$bad" <<<"$ENT"; then echo "FAIL entitlement $bad re-opens the app to injection"; exit 1; fi
+          done
+          echo "ok hardened runtime on, no exceptions"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:

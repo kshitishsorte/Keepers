@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct KeepersApp: App {
     @StateObject private var model = AppModel()
+    @StateObject private var shield = CaptureShield()
 
     var body: some Scene {
         Window("Keepers", id: "main") {
@@ -22,6 +23,8 @@ struct KeepersApp: App {
                 Button("Sorting Folders…") { model.showSettings = true }
                     .keyboardShortcut(",")
                     .disabled(model.project == nil)
+                Divider()
+                Toggle("Hide Keepers from Screen Capture", isOn: $shield.hidden)
             }
         }
     }
