@@ -304,6 +304,27 @@ Check(!Exists(r1, "Share"), "empty folder removed (to Recycle Bin)");
 Check(string.Join(",", Project.Load(m1)!.Folders.Select(f => f.Name)) == "Album,Print", "edits saved");
 Check(p1.Scan("A").First(p => p.Name == "y.jpg").IsIn(album.Id), "photos still found after edits");
 
+// ───────────── launch environment (other programs can't hook into the runtime)
+Console.WriteLine("Launch environment");
+Dictionary<string, string> Env(params (string k, string v)[] kv) =>
+    kv.ToDictionary(x => x.k, x => x.v, StringComparer.OrdinalIgnoreCase);
+var plain = Env(("PATH", "C:\\Windows"), ("KEEPERS_FOLDER", "D:\\Photos"));
+Check(LaunchGuard.NeedsRelaunch(plain), "plain launch restarts once (diagnostics still on)");
+var cleaned = LaunchGuard.Clean(plain);
+Check(cleaned["DOTNET_EnableDiagnostics"] == "0" && cleaned["PATH"] == "C:\\Windows" && cleaned["KEEPERS_FOLDER"] == "D:\\Photos",
+      "clean environment turns diagnostics off and keeps everything else");
+Check(!LaunchGuard.NeedsRelaunch(cleaned), "restarted copy doesn't restart again");
+var hostile = Env(("DOTNET_EnableDiagnostics", "0"), ("DOTNET_STARTUP_HOOKS", "C:\\evil.dll"),
+                  ("CORECLR_ENABLE_PROFILING", "1"), ("cor_profiler_path", "x"), ("COMPlus_DbgEnableMiniDump", "1"),
+                  ("dotnet_profiler_path_64", "C:\\evil.dll"), ("DOTNET_ROOT", "C:\\dotnet"));
+Check(LaunchGuard.NeedsRelaunch(hostile), "injected runtime settings force a restart");
+var h = LaunchGuard.Clean(hostile);
+Check(!h.ContainsKey("DOTNET_STARTUP_HOOKS") && !h.ContainsKey("CORECLR_ENABLE_PROFILING") && !h.ContainsKey("COMPlus_DbgEnableMiniDump")
+      && !h.ContainsKey("DOTNET_PROFILER_PATH_64") && h["DOTNET_ROOT"] == "C:\\dotnet",
+      "injected runtime settings removed, DOTNET_ROOT kept");
+Check(!LaunchGuard.NeedsRelaunch(Env(("dotnet_enablediagnostics", "0"))), "setting name case doesn't matter");
+Check(LaunchGuard.NeedsRelaunch(Env(("DOTNET_EnableDiagnostics", "1"))), "diagnostics turned back on forces a restart");
+
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILED");
 return failures == 0 ? 0 : 1;
 

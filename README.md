@@ -73,6 +73,25 @@ cd Keepers
 
 To build somewhere else: `APP_DIR=~/Desktop ./build-app.sh`. For one app that runs on both Apple silicon and Intel: `UNIVERSAL=1 ./build-app.sh`.
 
+## Protection from other apps
+
+While Keepers runs, other apps can't easily look into it or take it over.
+
+**Both systems**
+- **Hidden from screen capture.** Other apps' screenshots, screen recordings and screen sharing leave Keepers' window out. This also hides it from *your own* screenshots, so it can be turned off: on a Mac, **Keepers menu → Hide Keepers from Screen Capture**; on Windows, click the icon at the top left of the window (or press `Alt+Space`) → **Hide Keepers from screen capture**. It's on by default.
+
+**macOS**
+- Built with Apple's *hardened runtime* and no exceptions: other programs can't inject code into Keepers, attach a debugger to it or read its memory.
+- Limit: on macOS 15.4 and later, apps that use Apple's newer screen capture method can still record windows that ask to be hidden, so on a Mac this is best effort.
+
+**Windows**
+- Other programs running as you can't read or write Keepers' memory, start code inside it, copy its handles or attach a debugger. Task Manager can still see it and end it.
+- Global hooks, AppInit DLLs and other "extension point" DLLs are blocked from loading into Keepers, as are DLLs from network shares and low-trust folders.
+- Keepers turns off the .NET diagnostics channel and ignores outside .NET startup hooks and profilers, restarting itself once at launch with a clean environment to do so.
+- Two Windows protections are left off because they break the app: *block dynamic code* (.NET compiles code as it runs) and *Microsoft-signed DLLs only* (graphics drivers and the HEIC photo codec come from other publishers).
+
+**What no app can stop:** software running as administrator or root, malware already in control of the computer, or someone who changes the Keepers files on disk. Accessibility tools you've allowed (screen readers, automation apps) can still read what's on screen.
+
 ## How files are organised
 
 Say you pick `~/Pictures/Trip` as the main folder and create *Album* and *Frame*:
