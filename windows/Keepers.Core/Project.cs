@@ -102,7 +102,44 @@ public sealed class Project
         if (!File.Exists(path)) return null;
         var cfg = JsonSerializer.Deserialize<ProjectConfig>(File.ReadAllText(path), Json)
                   ?? throw new KeepersException("The Keepers settings file is empty.");
+        if (CheckPaths(cfg, main) is { } err)
+            throw new KeepersException($"The Keepers settings file in this folder can’t be used: {err} Nothing was changed.");
         return new Project(main, cfg);
+    }
+
+    /// <summary>One file or folder name: not empty, not only dots and spaces (".", "..", "..."), and no characters
+    /// that would reach another folder.</summary>
+    static bool IsPlainName(string? s) =>
+        !string.IsNullOrEmpty(s) && s.Trim(' ', '.').Length > 0 && s.IndexOfAny(['/', '\\', ':', '\0']) < 0;
+
+    /// <summary>The settings file may come from someone else (a shared folder or drive), so every name in it that becomes
+    /// part of a path is checked before anything is moved: sorting folder names and the photo names and subfolders
+    /// remembered for flat folders must each stay inside the main folder or their sorting folder.
+    /// Returns an error message, or null if the settings are safe to use.</summary>
+    static string? CheckPaths(ProjectConfig cfg, string main)
+    {
+        var m = Full(main);
+        foreach (var f in cfg.Folders ?? [])
+        {
+            var n = (f.Name ?? "").Trim();
+            if (!IsPlainName(f.Name) || !IsPlainName(n) || n.StartsWith('.'))
+                return $"the sorting folder name “{f.Name}” isn’t allowed.";
+        }
+        foreach (var (_, map) in cfg.Origins ?? new())
+        {
+            foreach (var (stored, o) in map ?? new())
+            {
+                if (!IsPlainName(stored) || !IsPhoto(stored)) return $"the sorted photo name “{stored}” isn’t allowed.";
+                if (o is null || !IsPlainName(o.Name) || !IsPhoto(o.Name)) return $"the photo name “{o?.Name}” isn’t allowed.";
+                var sub = o.Sub ?? "";
+                if (sub.Length > 0 && !sub.Split('/').All(IsPlainName)) return $"the subfolder “{sub}” isn’t allowed.";
+                var dir = sub.Length == 0 ? m : Path.Combine(m, Os(sub));
+                if (!Full(Path.Combine(dir, o.Name)).StartsWith(Path.EndsInDirectorySeparator(m) ? m : m + Path.DirectorySeparatorChar,
+                                                               StringComparison.OrdinalIgnoreCase))
+                    return $"the photo “{o.Name}” would leave the main folder.";
+            }
+        }
+        return null;
     }
 
     /// <summary><paramref name="destination"/> null means next to the main folder.</summary>

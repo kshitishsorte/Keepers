@@ -269,6 +269,28 @@ p1.Toggle(album.Id, I1("A", "y.jpg"), "A");
 Jpeg.Write(Path.Combine(m1, "A", "y.jpg"), "2026:11:20 11:00:00");
 Check(Throws(() => p1.Toggle(album.Id, I1("A", "y.jpg"), "A")) && Exists(r1, "Album/A/y.jpg"), "never overwrites when moving back");
 
+// A settings file from someone else must not be able to send files outside the main and sorting folders.
+var r9 = Path.Combine(root, "unsafe");
+var m9 = MakeTree(r9);
+const string fid = "06571BAE-F4D9-4A17-8F3E-F5729F035B3F";
+string Settings(string folderName, string stored, string sub, string name) =>
+    "{ \"version\": 1, \"mirror\": false, \"folders\": [ { \"id\": \"" + fid + "\", \"name\": " +
+    System.Text.Json.JsonSerializer.Serialize(folderName) + " } ], \"origins\": { \"" + fid + "\": { " +
+    System.Text.Json.JsonSerializer.Serialize(stored) + ": { \"sub\": " + System.Text.Json.JsonSerializer.Serialize(sub) +
+    ", \"name\": " + System.Text.Json.JsonSerializer.Serialize(name) + " } } } }";
+bool Refused(string json) { File.WriteAllText(Path.Combine(m9, ".keepers.json"), json); return Throws(() => Project.Load(m9)); }
+Check(!Refused(Settings("Keep", "B - x.jpg", "W/C", "x.jpg")), "normal settings file still loads");
+Check(Refused(Settings("../../Library/LaunchAgents", "x.jpg", "", "x.jpg")), "folder name with .. refused");
+Check(Refused(Settings("..", "x.jpg", "", "x.jpg")), "folder name .. refused");
+Check(Refused(Settings("/etc", "x.jpg", "", "x.jpg")), "folder name as full path refused");
+Check(Refused(Settings("C:\\Windows", "x.jpg", "", "x.jpg")), "folder name with drive refused");
+Check(Refused(Settings("Keep", "../x.jpg", "", "x.jpg")), "sorted name with .. refused");
+Check(Refused(Settings("Keep", "x.jpg", "../../Startup", "x.jpg")), "origin subfolder with .. refused");
+Check(Refused(Settings("Keep", "x.jpg", "A/../..", "x.jpg")), "origin subfolder climbing out refused");
+Check(Refused(Settings("Keep", "x.jpg", "/Users/me", "x.jpg")), "origin subfolder as full path refused");
+Check(Refused(Settings("Keep", "x.jpg", "A", "..\\..\\evil.jpg")), "origin name with backslashes refused");
+Check(Refused(Settings("Keep", "x.jpg", "A", "run.bat")), "origin name that isn't a photo refused");
+
 // ───────────── settings edits
 Console.WriteLine("Editing folders");
 var edited = p1.Folders.Select(f => f.Clone()).ToList();

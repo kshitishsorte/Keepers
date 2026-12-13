@@ -245,6 +245,31 @@ makeJPEG(m1.appendingPathComponent("A/y.jpg"), date: "2026:11:20 11:00:00", hue:
 check(throwsError { try p1.toggle(album.id, item1("A", "y.jpg"), sub: "A") } && exists(r1, "Album/A/y.jpg"),
       "never overwrites when moving back")
 
+// A settings file from someone else must not be able to send files outside the main and sorting folders.
+let r9 = base.appendingPathComponent("unsafe")
+let m9 = makeTree(r9)
+func settings(_ folderName: String, _ stored: String, _ sub: String, _ name: String) -> Data {
+    let fid = "06571BAE-F4D9-4A17-8F3E-F5729F035B3F"
+    let obj: [String: Any] = ["version": 1, "mirror": false, "folders": [["id": fid, "name": folderName]],
+                              "origins": [fid: [stored: ["sub": sub, "name": name]]]]
+    return try! JSONSerialization.data(withJSONObject: obj)
+}
+func refused(_ d: Data) -> Bool {
+    try! d.write(to: Project.configURL(m9))
+    return throwsError { _ = try Project.load(main: m9) }
+}
+check(!refused(settings("Keep", "B - x.jpg", "W/C", "x.jpg")), "normal settings file still loads")
+check(refused(settings("../../Library/LaunchAgents", "x.jpg", "", "x.jpg")), "folder name with .. refused")
+check(refused(settings("..", "x.jpg", "", "x.jpg")), "folder name .. refused")
+check(refused(settings("/etc", "x.jpg", "", "x.jpg")), "folder name as full path refused")
+check(refused(settings("C:\\Windows", "x.jpg", "", "x.jpg")), "folder name with drive refused")
+check(refused(settings("Keep", "../x.jpg", "", "x.jpg")), "sorted name with .. refused")
+check(refused(settings("Keep", "x.jpg", "../../Library/LaunchAgents", "x.jpg")), "origin subfolder with .. refused")
+check(refused(settings("Keep", "x.jpg", "A/../..", "x.jpg")), "origin subfolder climbing out refused")
+check(refused(settings("Keep", "x.jpg", "/Users/me", "x.jpg")), "origin subfolder as full path refused")
+check(refused(settings("Keep", "x.jpg", "A", "..\\..\\evil.jpg")), "origin name with backslashes refused")
+check(refused(settings("Keep", "x.jpg", "A", "evil.plist")), "origin name that isn't a photo refused")
+
 // ───────────────────────── settings edits
 print("Editing folders")
 var edited = p1.folders

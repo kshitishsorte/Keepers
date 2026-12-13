@@ -116,7 +116,49 @@ public final class Project {
         let u = configURL(main)
         guard FileManager.default.fileExists(atPath: u.path) else { return nil }
         let cfg = try JSONDecoder().decode(ProjectConfig.self, from: Data(contentsOf: u))
+        if let err = checkPaths(cfg, main: main) {
+            throw KeepersError.invalid("The Keepers settings file in this folder can’t be used: \(err) Nothing was changed.")
+        }
         return Project(main: main, config: cfg)
+    }
+
+    /// One file or folder name: not empty, not only dots and spaces (".", "..", "..."), and no characters that would
+    /// reach another folder.
+    static func isPlainName(_ s: String) -> Bool {
+        !s.trimmingCharacters(in: CharacterSet(charactersIn: " .")).isEmpty && !s.contains(where: { "/\\:\0".contains($0) })
+    }
+
+    /// The settings file may come from someone else (a shared folder or drive), so every name in it that becomes
+    /// part of a path is checked before anything is moved: sorting folder names and the photo names and subfolders
+    /// remembered for flat folders must each stay inside the main folder or their sorting folder.
+    /// Returns an error message, or nil if the settings are safe to use.
+    static func checkPaths(_ cfg: ProjectConfig, main: URL) -> String? {
+        let m = main.standardizedFileURL
+        func inside(_ u: URL, _ dir: URL) -> Bool {
+            let a = u.standardizedFileURL.pathComponents, d = dir.standardizedFileURL.pathComponents
+            return a.count > d.count && Array(a.prefix(d.count)) == d
+        }
+        for f in cfg.folders {
+            let n = f.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isPlainName(f.name), isPlainName(n), !n.hasPrefix(".") else { return "the sorting folder name “\(f.name)” isn’t allowed." }
+        }
+        for (_, map) in cfg.origins {
+            for (stored, o) in map {
+                guard isPlainName(stored), isPhoto(URL(fileURLWithPath: stored)) else {
+                    return "the sorted photo name “\(stored)” isn’t allowed."
+                }
+                guard isPlainName(o.name), isPhoto(URL(fileURLWithPath: o.name)) else {
+                    return "the photo name “\(o.name)” isn’t allowed."
+                }
+                if !o.sub.isEmpty {
+                    guard o.sub.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ isPlainName(String($0)) })
+                    else { return "the subfolder “\(o.sub)” isn’t allowed." }
+                }
+                let dir = o.sub.isEmpty ? m : m.appendingPathComponent(o.sub, isDirectory: true)
+                guard inside(dir.appendingPathComponent(o.name), m) else { return "the photo “\(o.name)” would leave the main folder." }
+            }
+        }
+        return nil
     }
 
     /// `destination` nil means next to the main folder.
