@@ -33,6 +33,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP"
+# Hardened runtime: stops other programs from injecting code into Keepers.
+codesign --force --options runtime --sign - "$APP"
 touch "$APP"
 echo "Built $APP"
