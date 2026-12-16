@@ -17,9 +17,9 @@ final class AppModel: ObservableObject {
 
     @Published var subfolders: [String] = []
     /// Folders the user collapsed in the sidebar. Everything starts expanded.
-    @Published var collapsed: Set<String> = []
-    @Published var selectedSub: String? { didSet { if oldValue != selectedSub { openSubfolder() } } }
-    @Published var bucket: String = AppModel.mainBucket { didSet { if oldValue != bucket { bucketChanged() } } }
+    @Published var collapsed: Set<String> = [] { didSet { saveState() } }
+    @Published var selectedSub: String? { didSet { if oldValue != selectedSub { openSubfolder(); saveState() } } }
+    @Published var bucket: String = AppModel.mainBucket { didSet { if oldValue != bucket { bucketChanged(); saveState() } } }
     @Published private(set) var all: [PhotoItem] = []
     @Published private(set) var currentID: String?
     @Published private(set) var image: CGImage?
@@ -32,6 +32,8 @@ final class AppModel: ObservableObject {
     private var hideStrip: DispatchWorkItem?
     private var hideMessage: DispatchWorkItem?
     private var scanToken = 0
+    private var restoring = false
+    private var restoredSub: String?
     private var keyMonitor: Any?
 
     init() {
@@ -91,14 +93,39 @@ final class AppModel: ObservableObject {
         all = []
         currentID = nil
         image = nil
+        restoring = true
         selectedSub = nil
         collapsed = []
         bucket = Self.mainBucket
         subfolders = []
+        restoredSub = nil
+        loadState(for: p)
+        restoring = false
         missingDestination = p.destinationMissing
         guard !missingDestination else { return }
         refreshSubfolders()
         openSubfolder()
+    }
+
+    // MARK: Saved sorting state
+
+    /// Where the user was (folder, bucket, photo in each, collapsed sidebar folders), kept per photo folder
+    /// so quitting and reopening picks up in the same place. Sorted photos themselves already live on disk.
+    private func stateKey(_ p: Project) -> String { "sortState:" + p.main.path }
+
+    private func saveState() {
+        guard !restoring, let p = project else { return }
+        let d: [String: Any] = ["sub": selectedSub ?? "", "bucket": bucket,
+                                "positions": lastPosition, "collapsed": Array(collapsed)]
+        UserDefaults.standard.set(d, forKey: stateKey(p))
+    }
+
+    private func loadState(for p: Project) {
+        guard let d = UserDefaults.standard.dictionary(forKey: stateKey(p)) else { return }
+        lastPosition = d["positions"] as? [String: String] ?? [:]
+        collapsed = Set(d["collapsed"] as? [String] ?? [])
+        if let b = d["bucket"] as? String, b == Self.mainBucket || p.folders.contains(where: { $0.id == b }) { bucket = b }
+        restoredSub = d["sub"] as? String
     }
 
     // MARK: Destination
@@ -207,7 +234,10 @@ final class AppModel: ObservableObject {
         guard let p = project else { subfolders = []; return }
         let list = p.subfolders()
         subfolders = list
-        if selectedSub == nil || !list.contains(selectedSub!) { selectedSub = list.first }
+        if selectedSub == nil || !list.contains(selectedSub!) {
+            if let r = restoredSub, list.contains(r) { selectedSub = r } else { selectedSub = list.first }
+        }
+        restoredSub = nil
         if p.config.mirror == nil, list.contains(where: { !$0.isEmpty }), !showSettings { askMirror = true }
     }
 
@@ -281,6 +311,7 @@ final class AppModel: ObservableObject {
         let changed = id != currentID
         currentID = id
         lastPosition[sub() + "|" + bucket] = id
+        saveState()
         if showStrip { pokeStrip() }
         guard let p = current else { return }
         if changed || image == nil || forceReload { loadImage(p) }
