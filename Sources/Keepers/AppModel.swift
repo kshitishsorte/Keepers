@@ -33,11 +33,14 @@ final class AppModel: ObservableObject {
     private var hideMessage: DispatchWorkItem?
     private var scanToken = 0
     private var restoring = false
+    private var lastIndex: [String: Int] = [:]
     private var restoredSub: String?
     private var keyMonitor: Any?
 
     init() {
         installKeys()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { _ in StateVault.shared.flush() }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.refresh() }
         let env = ProcessInfo.processInfo.environment["KEEPERS_FOLDER"]
@@ -90,6 +93,7 @@ final class AppModel: ObservableObject {
         project = p
         undo = [:]
         lastPosition = [:]
+        lastIndex = [:]
         all = []
         currentID = nil
         image = nil
@@ -111,21 +115,19 @@ final class AppModel: ObservableObject {
 
     /// Where the user was (folder, bucket, photo in each, collapsed sidebar folders), kept per photo folder
     /// so quitting and reopening picks up in the same place. Sorted photos themselves already live on disk.
-    private func stateKey(_ p: Project) -> String { "sortState:" + p.main.path }
-
     private func saveState() {
         guard !restoring, let p = project else { return }
-        let d: [String: Any] = ["sub": selectedSub ?? "", "bucket": bucket,
-                                "positions": lastPosition, "collapsed": Array(collapsed)]
-        UserDefaults.standard.set(d, forKey: stateKey(p))
+        StateVault.shared.save(SavedState(sub: selectedSub ?? "", bucket: bucket, positions: lastPosition,
+                                          indices: lastIndex, collapsed: Array(collapsed)), folder: p.main.path)
     }
 
     private func loadState(for p: Project) {
-        guard let d = UserDefaults.standard.dictionary(forKey: stateKey(p)) else { return }
-        lastPosition = d["positions"] as? [String: String] ?? [:]
-        collapsed = Set(d["collapsed"] as? [String] ?? [])
-        if let b = d["bucket"] as? String, b == Self.mainBucket || p.folders.contains(where: { $0.id == b }) { bucket = b }
-        restoredSub = d["sub"] as? String
+        guard let d = StateVault.shared.load(folder: p.main.path) else { return }
+        lastPosition = d.positions
+        lastIndex = d.indices
+        collapsed = Set(d.collapsed)
+        if d.bucket == Self.mainBucket || p.folders.contains(where: { $0.id == d.bucket }) { bucket = d.bucket }
+        restoredSub = d.sub
     }
 
     // MARK: Destination
@@ -275,7 +277,7 @@ final class AppModel: ObservableObject {
                 if let id, v.contains(where: { $0.id == id }) {
                     self.select(id, showStrip: false, forceReload: true)
                 } else if !v.isEmpty {
-                    self.select(v[min(oldIndex ?? 0, v.count - 1)].id, showStrip: false)
+                    self.select(v[min(oldIndex ?? self.lastIndex[s + "|" + self.bucket] ?? 0, v.count - 1)].id, showStrip: false)
                 } else {
                     self.currentID = nil
                     self.image = nil
@@ -311,6 +313,7 @@ final class AppModel: ObservableObject {
         let changed = id != currentID
         currentID = id
         lastPosition[sub() + "|" + bucket] = id
+        if let i = visible.firstIndex(where: { $0.id == id }) { lastIndex[sub() + "|" + bucket] = i }
         saveState()
         if showStrip { pokeStrip() }
         guard let p = current else { return }

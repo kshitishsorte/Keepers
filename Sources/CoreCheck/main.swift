@@ -283,5 +283,21 @@ check(!exists(r1, "Share"), "empty folder removed (to Trash)")
 check(try Project.load(main: m1)?.folders.map(\.name) == ["Album", "Print"], "edits saved")
 check(p1.scan(sub: "A").first { $0.name == "y.jpg" }?.isIn(album.id) == true, "photos still found after edits")
 
+// ───────────────────────── saved sorting position
+print("Saved position")
+import CryptoKit
+let st = SavedState(sub: "Wedding/Ceremony", bucket: "b1", positions: ["Wedding/Ceremony|b1": "DSC_0042.jpg"],
+                    indices: ["Wedding/Ceremony|b1": 41], collapsed: ["Wedding"])
+let sk = SealedState.newKey()
+let blob = try SealedState.seal(st, key: sk, folder: "/Photos")
+check(SealedState.open(blob, key: sk, folder: "/Photos") == st, "saved position round-trips")
+check(!String(decoding: blob, as: UTF8.self).contains("DSC_0042"), "saved position isn't readable in the file")
+var flipped = blob
+flipped[flipped.count - 5] ^= 1
+check(SealedState.open(flipped, key: sk, folder: "/Photos") == nil, "edited file is ignored")
+check(SealedState.open(blob, key: SealedState.newKey(), folder: "/Photos") == nil, "file made with another key is ignored")
+check(SealedState.open(blob, key: sk, folder: "/Other") == nil, "file copied to another folder is ignored")
+check(SealedState.open(Data("junk".utf8), key: sk, folder: "/Photos") == nil, "junk file is ignored")
+
 print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
