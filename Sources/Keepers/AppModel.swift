@@ -17,9 +17,9 @@ final class AppModel: ObservableObject {
 
     @Published var subfolders: [String] = []
     /// Folders the user collapsed in the sidebar. Everything starts expanded.
-    @Published var collapsed: Set<String> = []
-    @Published var selectedSub: String? { didSet { if oldValue != selectedSub { openSubfolder() } } }
-    @Published var bucket: String = AppModel.mainBucket { didSet { if oldValue != bucket { bucketChanged() } } }
+    @Published var collapsed: Set<String> = [] { didSet { saveState() } }
+    @Published var selectedSub: String? { didSet { if oldValue != selectedSub { openSubfolder(); saveState() } } }
+    @Published var bucket: String = AppModel.mainBucket { didSet { if oldValue != bucket { bucketChanged(); saveState() } } }
     @Published private(set) var all: [PhotoItem] = []
     @Published private(set) var currentID: String?
     @Published private(set) var image: CGImage?
@@ -32,10 +32,15 @@ final class AppModel: ObservableObject {
     private var hideStrip: DispatchWorkItem?
     private var hideMessage: DispatchWorkItem?
     private var scanToken = 0
+    private var restoring = false
+    private var lastIndex: [String: Int] = [:]
+    private var restoredSub: String?
     private var keyMonitor: Any?
 
     init() {
         installKeys()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { _ in StateVault.shared.flush() }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.refresh() }
         let env = ProcessInfo.processInfo.environment["KEEPERS_FOLDER"]
@@ -88,17 +93,41 @@ final class AppModel: ObservableObject {
         project = p
         undo = [:]
         lastPosition = [:]
+        lastIndex = [:]
         all = []
         currentID = nil
         image = nil
+        restoring = true
         selectedSub = nil
         collapsed = []
         bucket = Self.mainBucket
         subfolders = []
+        restoredSub = nil
+        loadState(for: p)
+        restoring = false
         missingDestination = p.destinationMissing
         guard !missingDestination else { return }
         refreshSubfolders()
         openSubfolder()
+    }
+
+    // MARK: Saved sorting state
+
+    /// Where the user was (folder, bucket, photo in each, collapsed sidebar folders), kept per photo folder
+    /// so quitting and reopening picks up in the same place. Sorted photos themselves already live on disk.
+    private func saveState() {
+        guard !restoring, let p = project else { return }
+        StateVault.shared.save(SavedState(sub: selectedSub ?? "", bucket: bucket, positions: lastPosition,
+                                          indices: lastIndex, collapsed: Array(collapsed)), folder: p.main.path)
+    }
+
+    private func loadState(for p: Project) {
+        guard let d = StateVault.shared.load(folder: p.main.path) else { return }
+        lastPosition = d.positions
+        lastIndex = d.indices
+        collapsed = Set(d.collapsed)
+        if d.bucket == Self.mainBucket || p.folders.contains(where: { $0.id == d.bucket }) { bucket = d.bucket }
+        restoredSub = d.sub
     }
 
     // MARK: Destination
@@ -207,7 +236,10 @@ final class AppModel: ObservableObject {
         guard let p = project else { subfolders = []; return }
         let list = p.subfolders()
         subfolders = list
-        if selectedSub == nil || !list.contains(selectedSub!) { selectedSub = list.first }
+        if selectedSub == nil || !list.contains(selectedSub!) {
+            if let r = restoredSub, list.contains(r) { selectedSub = r } else { selectedSub = list.first }
+        }
+        restoredSub = nil
         if p.config.mirror == nil, list.contains(where: { !$0.isEmpty }), !showSettings { askMirror = true }
     }
 
@@ -245,7 +277,7 @@ final class AppModel: ObservableObject {
                 if let id, v.contains(where: { $0.id == id }) {
                     self.select(id, showStrip: false, forceReload: true)
                 } else if !v.isEmpty {
-                    self.select(v[min(oldIndex ?? 0, v.count - 1)].id, showStrip: false)
+                    self.select(v[min(oldIndex ?? self.lastIndex[s + "|" + self.bucket] ?? 0, v.count - 1)].id, showStrip: false)
                 } else {
                     self.currentID = nil
                     self.image = nil
@@ -281,6 +313,8 @@ final class AppModel: ObservableObject {
         let changed = id != currentID
         currentID = id
         lastPosition[sub() + "|" + bucket] = id
+        if let i = visible.firstIndex(where: { $0.id == id }) { lastIndex[sub() + "|" + bucket] = i }
+        saveState()
         if showStrip { pokeStrip() }
         guard let p = current else { return }
         if changed || image == nil || forceReload { loadImage(p) }
