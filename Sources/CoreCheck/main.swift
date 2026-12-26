@@ -3,6 +3,7 @@
 //        CoreCheck <dir> --make-samples N           create N sample photos in each of 5 (nested) subfolders of <dir>/Photos
 //        CoreCheck <main-folder> --load             print a folder's Keepers settings
 import AppKit
+import CryptoKit
 import Foundation
 import ImageIO
 import KeepersCore
@@ -285,7 +286,6 @@ check(p1.scan(sub: "A").first { $0.name == "y.jpg" }?.isIn(album.id) == true, "p
 
 // ───────────────────────── saved sorting position
 print("Saved position")
-import CryptoKit
 let st = SavedState(sub: "Wedding/Ceremony", bucket: "b1", positions: ["Wedding/Ceremony|b1": "DSC_0042.jpg"],
                     indices: ["Wedding/Ceremony|b1": 41], collapsed: ["Wedding"])
 let sk = SealedState.newKey()
